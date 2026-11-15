@@ -51,6 +51,9 @@ import * as reconcileOps from '../operations/reconciliation.js';
 import * as debtOps from '../operations/debts.js';
 import * as statementOps from '../operations/statements.js';
 import { keepStdoutForProtocol } from './stdio-guard.js';
+import { registerRecipePrompts } from './recipe-prompts.js';
+import type { Recipe } from '../public-surface/recipes.js';
+import { ARC_RELEASE_VERSION } from '../public-surface/distribution.js';
 import * as categoryTemplateOps from '../operations/category-templates.js';
 import { flagsForClearedState } from '../codecs/cleared-status.js';
 import * as payeeOps from '../operations/payees.js';
@@ -960,6 +963,8 @@ export interface CreateMcpServerOptions {
   remote?: boolean;
   /** `arc mcp --agent <key>`: tag every call with this client. */
   agentFlag?: string;
+  /** Recipes to serve as prompts. Defaults to `skill/recipes/recipe-*.md`. */
+  recipes?: Recipe[];
 }
 
 /**
@@ -1075,7 +1080,7 @@ tool to get the same effect.`;
 /** Build an MCP server whose tools are driven by the public operation registry. */
 export function createMcpServer(options: CreateMcpServerOptions = {}): McpServer {
   const server = new McpServer(
-    { name: 'arc', version: '1.0.0' },
+    { name: 'arc', version: ARC_RELEASE_VERSION },
     { instructions: MCP_INSTRUCTIONS }
   );
 
@@ -1164,6 +1169,11 @@ export function createMcpServer(options: CreateMcpServerOptions = {}): McpServer
       }
     );
   }
+
+  // Prompts carry no budget data and run nothing, so they sit outside the
+  // Agent Controls gate: a prompt only tells the agent which tools to call,
+  // and each of those calls is gated as usual.
+  registerRecipePrompts(server, options.recipes);
 
   return server;
 }

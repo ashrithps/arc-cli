@@ -90,6 +90,29 @@ The installer prints four words. Check that they match the ones on your phone, t
 
 Once paired, enforcement cannot be switched off from this machine, and nothing on it can change your permissions: those live on your phone.
 
+## Use arc in Claude Code or as an MCP server
+
+Install arc first, with either command above: the one from the arc app works with every app version, and pairing adds approvals on your phone. Both give agents the same skill, recipes and tools.
+
+**Claude Code plugin.** The arc skill, each dashboard recipe as its own skill, and arc's MCP server:
+
+```bash
+claude plugin marketplace add ashrithps/arc-cli
+claude plugin install arc@arc-moi
+```
+
+The installer already puts the arc skill in `~/.claude/skills/arc`; the plugin adds the recipes as skills and the MCP tools, and updates with this repo.
+
+**Any MCP client.** `arc mcp` is a stdio MCP server with one tool per command in the catalog below, and every dashboard recipe as a prompt (`recipe-spending`, `recipe-budget` and the rest; Claude Code lists them as slash commands). The installer adds it to Claude Desktop. Elsewhere, add a server that runs `arc` with the argument `mcp`, for example in Claude Code without the plugin:
+
+```bash
+claude mcp add arc -- arc mcp
+```
+
+For Claude.ai on the web or phone, see [Remote MCP](#remote-mcp-for-claudeai-web--mobile) below. On a paired machine every tool call goes through your approvals, whichever client makes it; a prompt only tells the agent which tools to call.
+
+arc's entry for the official MCP Registry is generated as [`server.json`](server.json), under the name `moi.arc/arc`.
+
 ### Agent Install Matrix
 
 The installer detects which agent tools you have on the machine and drops the arc skill into each one's conventional location, plus a fallback under `~/.config/arc/SKILL.md`. Expected targets include Claude Code, Codex, Cursor, Windsurf / Codeium, Cline / Roo, Amp, Gemini CLI / Antigravity, GitHub Copilot, Goose, OpenCode, Trae, Kilo, Augment, Aider, and VS Code's skills folder. Agents you don't use stay untouched.

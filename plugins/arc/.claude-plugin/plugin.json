@@ -1,0 +1,27 @@
+{
+  "name": "arc",
+  "displayName": "arc",
+  "version": "1.1.0",
+  "description": "Your arc budget in Claude Code: the arc skill, 13 dashboard recipes and arc's MCP server. Needs the arc CLI (see the repo's Install).",
+  "author": {
+    "name": "arc",
+    "url": "https://arc.moi"
+  },
+  "homepage": "https://arc.moi",
+  "repository": "https://github.com/ashrithps/arc-cli",
+  "keywords": [
+    "budget",
+    "personal-finance",
+    "actual-budget",
+    "mcp",
+    "dashboards"
+  ],
+  "mcpServers": {
+    "arc": {
+      "command": "arc",
+      "args": [
+        "mcp"
+      ]
+    }
+  }
+}

@@ -1,0 +1,57 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "moi.arc/arc",
+  "title": "arc",
+  "description": "Your arc budget in any agent: 121 tools for accounts, transactions, debts and reports",
+  "version": "1.1.0",
+  "websiteUrl": "https://github.com/ashrithps/arc-cli#install",
+  "repository": {
+    "url": "https://github.com/ashrithps/arc-cli",
+    "source": "github",
+    "id": "1207030357"
+  },
+  "_meta": {
+    "io.modelcontextprotocol.registry/publisher-provided": {
+      "install": "curl -fsSL https://raw.githubusercontent.com/ashrithps/arc-cli/main/install.sh | bash",
+      "run": {
+        "stdio": "arc mcp",
+        "streamable-http": "arc mcp --http"
+      },
+      "tools": 121,
+      "toolGroups": [
+        "accounts",
+        "transactions",
+        "categories",
+        "payees",
+        "tags",
+        "rules",
+        "schedules",
+        "budgets",
+        "query",
+        "portfolio",
+        "goals",
+        "debts",
+        "statements",
+        "splits",
+        "reconcile",
+        "server",
+        "agent"
+      ],
+      "prompts": [
+        "recipe-accounts",
+        "recipe-annual",
+        "recipe-balance",
+        "recipe-budget",
+        "recipe-category",
+        "recipe-health",
+        "recipe-income",
+        "recipe-payees",
+        "recipe-recurring",
+        "recipe-spending",
+        "recipe-trends",
+        "recipe-uncategorized",
+        "recipe-upcoming"
+      ]
+    }
+  }
+}

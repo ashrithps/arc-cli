@@ -1,0 +1,15 @@
+{
+  "name": "arc-moi",
+  "description": "arc's own plugins for Claude Code.",
+  "owner": {
+    "name": "arc",
+    "url": "https://arc.moi"
+  },
+  "plugins": [
+    {
+      "name": "arc",
+      "source": "./plugins/arc",
+      "description": "Your arc budget in Claude Code: the arc skill, 13 dashboard recipes and arc's MCP server. Needs the arc CLI (see the repo's Install)."
+    }
+  ]
+}

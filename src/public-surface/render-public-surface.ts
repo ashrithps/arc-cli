@@ -15,6 +15,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { PUBLIC_OPERATIONS } from "./operation-registry.js";
+import { writeDistribution } from "./distribution.js";
 import type {
   PublicOperation,
   PublicOperationGroup,
@@ -313,8 +314,18 @@ function parseFlag(argv: string[], flag: string): string | null {
 function main(argv: string[]): void {
   const publicRepo = parseFlag(argv, "--write");
   const sourceRepo = parseFlag(argv, "--write-source");
+  const distributionRepo = parseFlag(argv, "--write-distribution");
+
+  if (distributionRepo) {
+    // server.json, the plugin marketplace and the plugin. Runs after
+    // skill/SKILL.md exists in that repo, because the plugin carries a copy.
+    const absRepo = resolve(distributionRepo);
+    const written = writeDistribution(absRepo);
+    process.stdout.write(`Wrote ${written.length} distribution files in ${absRepo}\n`);
+  }
 
   if (!publicRepo && !sourceRepo) {
+    if (distributionRepo) return;
     process.stdout.write(renderPublicReadmeSections());
     process.stdout.write("\n");
     process.stdout.write(renderPublicSkillSections());
