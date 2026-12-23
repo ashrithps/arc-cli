@@ -12,12 +12,15 @@ import type { ClientIdentity } from './client-identity.js';
 import { cachedSelf, cacheSelf } from './policy-cache.js';
 import { evaluate } from './policy.js';
 import type { GateRuntime } from './gate.js';
+import { CREDENTIAL_FIX, CREDENTIAL_MESSAGE, type CredentialFix } from './credential-copy.js';
 import type { Decision, GrantWire, Risk, SelfResponse } from './wire.js';
 
 export interface PermissionsReport {
   paired: boolean;
   client: { key: string; name: string };
   message?: string;
+  /** Paired but the key can't be used: what fixes it. */
+  fix?: CredentialFix;
   connection?: { id: string; label: string; paused: boolean };
   preset?: string;
   blocked?: boolean;
@@ -71,8 +74,9 @@ export async function describePermissions(identity: ClientIdentity, rt: GateRunt
     return {
       paired: false,
       client,
+      ...(rt.credentialMissing ? { fix: CREDENTIAL_FIX[rt.credentialProblem ?? 'locked'] } : {}),
       message: rt.credentialMissing
-        ? 'This machine is paired but its credential cannot be read (is the keychain locked?). Nothing will run until it can.'
+        ? `${CREDENTIAL_MESSAGE[rt.credentialProblem ?? 'locked']} Nothing will run until then.`
         : 'This machine is not paired with the arc app, so every operation runs without asking. ' +
           'The user can pair it from the app: Settings → AI agents.',
     };

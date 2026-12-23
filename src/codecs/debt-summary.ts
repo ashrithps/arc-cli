@@ -22,44 +22,11 @@ import { EMPTY_DEBT_TAG, type DebtKind, type DebtTag } from './debt-tag.js';
 import { debtChargeKind } from './debt-charges.js';
 import { type DailyNet, type DebtProgress, debtProgressOf } from './debt-progress.js';
 import { learnCycle, projectCycles, tagDueDay } from './statement-cycle-learning.js';
+import { readFxNote } from './fx-note.js';
 
 // ── FX prefixes in a row's note (utils/fxNote.ts readFxNote) ────────────────
 
-export interface FxPrefix {
-  /** ISO code, from the prefix's own text; null when it names none (very old notes). */
-  currency: string | null;
-  /** The amount in `currency`, always positive (the sign is the stored amount's). */
-  amount: number;
-  /** Budget currency per one unit of `currency`. */
-  rate: number;
-  label: string;
-}
-
-const LEADING_PREFIX = /^\s*([^•()]*?\S)\s*\(FX [Rr]ate:\s*([0-9.]+)\)\s*(?:•\s*)?/;
-const CODE = /\b([A-Z]{3})\b/g;
-
-function parseLabel(label: string): { currency: string | null; amount: number } | null {
-  const codes = [...label.matchAll(CODE)].map((m) => m[1]);
-  const numeric = label.replace(/[^0-9.]/g, '');
-  const amount = parseFloat(numeric);
-  if (!Number.isFinite(amount)) return null;
-  return { currency: codes.length ? codes[codes.length - 1] : null, amount: Math.abs(amount) };
-}
-
-export function readFxNote(note: string | null | undefined): { prefixes: FxPrefix[]; rest: string } {
-  let rest = note ?? '';
-  const prefixes: FxPrefix[] = [];
-  while (prefixes.length < 2) {
-    const m = rest.match(LEADING_PREFIX);
-    if (!m) break;
-    const parsed = parseLabel(m[1]);
-    const rate = parseFloat(m[2]);
-    if (!parsed || !Number.isFinite(rate)) break;
-    prefixes.push({ ...parsed, rate, label: m[1].trim() });
-    rest = rest.slice(m[0].length);
-  }
-  return { prefixes, rest };
-}
+export { type FxPrefix, readFxNote } from './fx-note.js';
 
 // ── Currency rules (utils/currencyRuleParse.ts) ─────────────────────────────
 

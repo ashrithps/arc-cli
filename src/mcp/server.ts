@@ -1162,7 +1162,10 @@ export function createMcpServer(options: CreateMcpServerOptions = {}): McpServer
             isError: true,
             content: [{
               type: 'text' as const,
-              text: jsonText({ status: 'denied', reason: error.kind, message: error.message }),
+              text: jsonText({
+                status: 'denied', reason: error.kind, message: error.message,
+                ...(error.details.fix ? { fix: error.details.fix } : {}),
+              }),
             }],
           };
         }

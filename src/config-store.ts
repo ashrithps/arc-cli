@@ -11,6 +11,9 @@ import {
   keychainEncryptionPassword,
   secretsInKeychain,
 } from './agent-controls/credentials.js';
+import { getKeychain, KeychainLockedError } from './agent-controls/keychain.js';
+import { CREDENTIAL_MESSAGE, serverPasswordMissing, type CredentialProblem } from './agent-controls/credential-copy.js';
+import { probeConnection } from './agent-controls/connection.js';
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -124,17 +127,36 @@ function resolveRuntimeConfig(
   const inKeychain = secretsInKeychain(saved);
   const apiUrl = env.ACTUAL_SERVER_URL ?? saved?.apiUrl;
   // Environment overrides win over both the file and the keychain.
-  const apiKey = env.ACTUAL_PASSWORD ?? saved?.apiKey ?? (inKeychain ? keychainApiKey(env) : undefined);
+  let apiKey = env.ACTUAL_PASSWORD ?? saved?.apiKey;
+  let keychainProblem: CredentialProblem | 'unreachable' | undefined;
+  if (!apiKey && inKeychain && !getKeychain(env)) {
+    keychainProblem = 'unreachable';
+  } else if (!apiKey && inKeychain) {
+    try {
+      apiKey = keychainApiKey(env);
+    } catch (error) {
+      if (!(error instanceof KeychainLockedError)) throw error;
+      keychainProblem = 'locked';
+    }
+    if (!apiKey && !keychainProblem) keychainProblem = 'missing';
+  }
 
   if (!apiUrl) throw new Error('Missing runtime config value: apiUrl');
   if (!apiKey) {
-    if (inKeychain) {
+    if (keychainProblem === 'unreachable') {
+      // No keychain on this machine at all (no Secret Service running, say).
       throw new Error(
         "arc's server password is in the keychain, but the keychain couldn't be read. " +
           (process.platform === 'darwin'
             ? 'Unlock it (security unlock-keychain) — it is locked over SSH and under cron — or set ACTUAL_PASSWORD.'
             : 'Make sure the Secret Service (gnome-keyring or KeePassXC) is running and unlocked, or set ACTUAL_PASSWORD.')
       );
+    }
+    // What's wrong, and what fixes it. An env override is the way round a
+    // lock for cron and SSH.
+    if (keychainProblem === 'locked') throw new Error(`${CREDENTIAL_MESSAGE.locked} Or set ACTUAL_PASSWORD.`);
+    if (keychainProblem === 'missing') {
+      throw new Error(serverPasswordMissing(probeConnection(env).credential === 'ok'));
     }
     throw new Error('Missing runtime config value: apiKey');
   }

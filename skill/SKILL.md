@@ -257,7 +257,8 @@ its direction.
 
 - Installed config: `~/.arc-cli/config.json` (on a paired machine it holds no secrets: those live in the Keychain / Secret Service, service `arc-cli`)
 - Agent activity journal: `~/.arc-cli/activity.jsonl` (this machine only)
-- Installed app snapshot: `~/.arc-cli/app`
+- Installed app snapshot: `~/.arc-cli/app` (replaced on every update)
+- Budget backups: `~/.arc-cli/backups` (made before the first change of a session; `arc backup list`, `arc backup clean --keep=10`)
 - Launcher: `~/.local/bin/arc`
 - `arc config show --json` prints the installed config summary with secrets redacted.
 - `arc ui` launches the TUI; `arc mcp` starts the stdio MCP server.

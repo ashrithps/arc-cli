@@ -57,6 +57,8 @@ curl -fsSL https://raw.githubusercontent.com/ashrithps/arc-cli/main/install.sh |
 
 Already installed? Run `arc auth pair <token> [--agent <key>] [--label <name>]` with the token from the app.
 
+Lost this computer's key (a new login keychain, a restore)? Pair again the same way, with no unpair step: arc replaces the old pairing, and the old connection is revoked when you approve with Face ID. If the keychain is only locked (over SSH, under cron), arc says so instead: unlock it, or run arc from a normal terminal window.
+
 The installer prints four words. Check that they match the ones on your phone, then approve with Face ID. Your budget's credentials arrive sealed to this machine's key and go straight into the macOS Keychain (or the Linux Secret Service), never into a file. If this machine was installed with a payload, pairing moves its existing secrets out of `config.json` into the Keychain. From then on:
 
 - **Agents ask before they change anything.** Under the default **Standard** preset, reads run and every change waits for your approval on your phone. You can set each agent to **Full**, **Standard** or **Private**, override any group or operation with Allow, Ask or Deny, and approve once, for 15 or 60 minutes, or always.
@@ -70,7 +72,7 @@ The installer prints four words. Check that they match the ones on your phone, t
 | Command | What it does |
 |---|---|
 | `arc auth pair <token>` | Pair this machine. `--agent <key>` names the agent, `--label` names the machine. |
-| `arc auth status` | Show whether this machine is paired, and with which fingerprint. |
+| `arc auth status` | Show whether this machine is paired, with which fingerprint, and whether its key can be read. |
 | `arc agents whoami [--agent <key>]` | What the current agent may do: runs, asks, or refused, per group and risk, plus any active time-limited approvals. |
 | `arc agents list` | The agents that have used arc on this machine, with how often they were asked or refused. |
 | `arc approvals list` | Requests waiting on you. |
@@ -151,7 +153,8 @@ Security:
 
 ## Runtime
 
-- Installed app snapshot: `~/.arc-cli/app`
+- Installed app snapshot: `~/.arc-cli/app` (replaced on every update)
+- Budget backups: `~/.arc-cli/backups` (made before the first change of a session; `arc backup list`, `arc backup clean --keep=10`)
 - Installed config: `~/.arc-cli/config.json` (on a paired machine it holds no secrets: those live in the Keychain / Secret Service, service `arc-cli`)
 - Agent activity journal: `~/.arc-cli/activity.jsonl` (this machine only)
 - Launcher: `~/.local/bin/arc`
@@ -185,8 +188,10 @@ arc update           # install it
 `arc update` re-runs the published installer, so it refreshes the app snapshot,
 the launcher, the agent skill files and the Claude Desktop MCP entry in one go.
 Your config and credentials are left alone (in `~/.arc-cli/config.json`, or in
-the Keychain / Secret Service on a paired machine) — only `~/.arc-cli/app` is
-replaced. Updating never pairs a machine or moves its secrets.
+the Keychain / Secret Service on a paired machine), and so are your backups in
+`~/.arc-cli/backups` — only `~/.arc-cli/app` is replaced. Files you added in
+there are put back; an arc file you had edited is saved in
+`~/.arc-cli/kept-files`. Updating never pairs a machine or moves its secrets.
 
 Restart any running `arc mcp` server afterwards so it picks up the new tools.
 

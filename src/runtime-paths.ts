@@ -18,3 +18,8 @@ export function getArcConfigPath(env: NodeJS.ProcessEnv = process.env): string {
 export function getArcDataDir(env: NodeJS.ProcessEnv = process.env): string {
   return path.join(getArcHome(env), 'data');
 }
+
+/** Budget backups. Outside `app/`, which every install and update replaces. */
+export function getArcBackupsDir(env: NodeJS.ProcessEnv = process.env): string {
+  return path.join(getArcHome(env), 'backups');
+}

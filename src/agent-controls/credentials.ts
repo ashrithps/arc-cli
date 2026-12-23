@@ -18,7 +18,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getArcConfigPath, getArcHome } from '../runtime-paths.js';
-import { getKeychain, readSecret } from './keychain.js';
+import { getKeychain, KeychainLockedError, readSecret } from './keychain.js';
 
 export const SECRET_KEYS = {
   apiKey: 'api_key',
@@ -164,21 +164,40 @@ function warnUnavailable(env: NodeJS.ProcessEnv, reason: string): MigrationResul
 
 // ── reads used by config-store / credential-store ───────────────────────────
 
+/**
+ * The server password from the keychain. Undefined when it isn't stored; a
+ * keychain that won't answer throws `KeychainLockedError`, so the config
+ * loader can say "unlock it" instead of "pair again".
+ */
 export function keychainApiKey(env: NodeJS.ProcessEnv = process.env): string | undefined {
   return readSecret(SECRET_KEYS.apiKey, env) ?? undefined;
 }
 
+/**
+ * The optional secrets read as absent when the keychain won't answer, as they
+ * always have: with ACTUAL_PASSWORD in the environment (cron, SSH) an
+ * unencrypted budget must still open with the keychain locked.
+ */
+function optionalSecret(key: string, env: NodeJS.ProcessEnv): string | null {
+  try {
+    return readSecret(key, env);
+  } catch (error) {
+    if (error instanceof KeychainLockedError) return null;
+    throw error;
+  }
+}
+
 export function keychainEncryptionPassword(env: NodeJS.ProcessEnv = process.env): string | undefined {
-  return readSecret(SECRET_KEYS.encryptionPassword, env) ?? undefined;
+  return optionalSecret(SECRET_KEYS.encryptionPassword, env) ?? undefined;
 }
 
 export function keychainBudgetPassword(syncId: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
-  return readSecret(SECRET_KEYS.budgetPassword(syncId), env) ?? undefined;
+  return optionalSecret(SECRET_KEYS.budgetPassword(syncId), env) ?? undefined;
 }
 
 /** The keychain's custom headers, or undefined when none (or unreadable JSON). */
 export function keychainCustomHeaders(env: NodeJS.ProcessEnv = process.env): { name: string; value: string }[] | undefined {
-  const raw = readSecret(SECRET_KEYS.customHeaders, env);
+  const raw = optionalSecret(SECRET_KEYS.customHeaders, env);
   if (!raw) return undefined;
   try {
     const parsed = JSON.parse(raw);

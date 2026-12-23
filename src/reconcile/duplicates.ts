@@ -10,6 +10,7 @@
  * looks for rows that are already in the ledger twice.
  */
 import type { DBTransaction, LedgerSource } from './adapter.js';
+import { readFxNote } from '../codecs/fx-note.js';
 import {
   findBestReconciliationMatch,
   findStatementReconciliations,
@@ -54,12 +55,12 @@ export interface DuplicateAnalysisResult {
   reconciliations: Map<number, StatementReconciliationMatch>;
 }
 
-// Patterns to extract foreign amount from currency-converted transaction notes.
+// The foreign amount of a currency-converted transaction's note.
 //
-// Format 1 (main app — formatTransactionNote):
-//   "₹80.00 INR (FX rate: 0.01109)"  or  "AED 53.26 (FX rate: 0.044)"
-//   Captures the last numeric amount before "(FX rate:", skipping any currency code in between.
-const APP_FX_PATTERN = /([\d,.]+)[^(]*\(FX [Rr]ate:/;
+// Format 1 (main app, utils/fxNote): "₹80.00 INR (FX rate: 0.01109)" or
+// "AED 53.26 (FX rate: 0.044)", the account's own prefix first. Read by
+// readFxNote: the old pattern here took the first digits before "(FX rate:",
+// a uuid's in "Reclass … txn <uuid> | ₹99.99 INR (FX rate: …)".
 
 // Format 2 (iOS Shortcuts — LogTransactionIntent):
 //   "[auto-converted: INR 9957.61 → USD 106.72, rate: 0.0107]"
@@ -71,8 +72,11 @@ const SHORTCUT_FX_PATTERN = /\[auto-converted:\s*\w+\s+([\d,.]+)\s*→/;
  */
 function extractForeignAmount(notes: string | null): number | null {
   if (!notes) return null;
-  // Try main app format first (most common), then iOS Shortcuts format
-  const match = notes.match(APP_FX_PATTERN) || notes.match(SHORTCUT_FX_PATTERN);
+  // Main app format first (most common): the account's prefix is the first one.
+  const prefix = readFxNote(notes).prefixes[0];
+  if (prefix) return prefix.amount;
+  // Then the iOS Shortcuts format.
+  const match = notes.match(SHORTCUT_FX_PATTERN);
   if (!match) return null;
   return parseFloat(match[1].replace(/,/g, ''));
 }

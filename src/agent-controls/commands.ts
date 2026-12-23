@@ -27,6 +27,10 @@ import {
   agentPaths,
   agentSecretStore,
   agentsBaseUrl,
+  clearConnectionCaches,
+  deleteAgentSecrets,
+  isPaired,
+  probeConnection,
   readConnectionState,
   saveConnectionState,
   updateConnectionState,
@@ -35,6 +39,7 @@ import {
 } from './connection.js';
 import { migrateSecretsToKeychain, SECRET_KEYS, wipeActualSecrets } from './credentials.js';
 import { getKeychain } from './keychain.js';
+import { CREDENTIAL_MESSAGE, REPLACING_LINE, STATUS_LINE } from './credential-copy.js';
 import { FINGERPRINT_WORDS } from './fingerprint-words.js';
 import { inlineStatementFile } from '../operations/reconciliation.js';
 import {
@@ -191,7 +196,10 @@ function reportDenied(error: AgentDeniedError, interactive: boolean): number {
   if (interactive) {
     process.stderr.write(`${VERMILION('✗')} ${error.message}\n`);
   } else {
-    print({ status: 'denied', reason: error.kind, message: error.message, request_id: error.details.requestId });
+    print({
+      status: 'denied', reason: error.kind, message: error.message, request_id: error.details.requestId,
+      ...(error.details.fix ? { fix: error.details.fix } : {}),
+    });
   }
   return EXIT_DENIED;
 }
@@ -209,6 +217,8 @@ function reportPending(pending: { requestId: string; expiresAt: number }, intera
 // ── arc auth pair | status | unpair ─────────────────────────────────────────
 
 const PAIR_POLL_MS = 2_000;
+const PAIR_WAITING_LINE =
+  'Not connected yet. Open arc on your phone, check the four words, and approve with Face ID. Waiting… (keep this window open)';
 const PAIR_TIMEOUT_MS = 10 * 60 * 1000;
 
 export async function handleAuthPair(
@@ -222,9 +232,20 @@ export async function handleAuthPair(
   const token = positional[0] || flags.token;
   if (!token || token === 'true') throw new Error('Usage: arc auth pair <token> [--agent <key>] [--label <name>]');
 
+  // Already paired: refuse while its key works, stop on a locked keychain
+  // (never replace on a lock), and replace it when the key is gone. Nothing is
+  // revoked here: the backend revokes the old connection when the new one is
+  // approved with Face ID.
   const existing = readConnectionState(env);
-  if (existing?.status === 'active') {
-    throw new Error(`This machine is already paired (${existing.label ?? existing.connectionId}). Run \`arc auth unpair\` first.`);
+  let replaces: string | undefined;
+  if (existing && isPaired(env)) {
+    const probe = probeConnection(env);
+    if (probe.credential === 'ok') {
+      throw new Error(`This machine is already paired (${existing.label ?? existing.connectionId}). Run \`arc auth unpair\` first.`);
+    }
+    if (probe.credential === 'locked') throw new Error(CREDENTIAL_MESSAGE.locked);
+    replaces = existing.replaces ?? existing.connectionId;
+    console.log(`  ${REPLACING_LINE}`);
   }
   const intended = parseIntendedClient(flags.agent);
   const baseUrl = agentsBaseUrl(env);
@@ -245,6 +266,7 @@ export async function handleAuthPair(
     platform: `${process.platform}-${process.arch}`,
     cliVersion: buildCatalog().cliVersion,
     intendedClient: intended?.key,
+    ...(replaces ? { replaces } : {}),
   }).catch(error => { throw pairingError(error); });
   if (claim.fingerprint !== fingerprint) {
     throw new Error('arcreactor answered with a fingerprint for a different key. Not pairing.');
@@ -256,9 +278,6 @@ export async function handleAuthPair(
     );
   }
 
-  const store = agentSecretStore(env);
-  store.set(SECRET_KEYS.agentPrivateKey, toBase64Url(keys.secret));
-  store.set(SECRET_KEYS.agentCredential, toBase64Url(credential));
   const state: AgentConnectionState = {
     connectionId: claim.connectionId,
     status: 'claimed',
@@ -270,8 +289,23 @@ export async function handleAuthPair(
     intendedClient: intended?.key,
     label: flags.label && flags.label !== 'true' ? flags.label : undefined,
     claimedAt: now(),
+    ...(replaces ? { replaces } : {}),
   };
+  // The state goes first: a new key must never sit beside the old
+  // connection's id, where it would read as a working pairing.
   saveConnectionState(state, env);
+  const store = agentSecretStore(env);
+  store.set(SECRET_KEYS.agentPrivateKey, toBase64Url(keys.secret));
+  store.set(SECRET_KEYS.agentCredential, toBase64Url(credential));
+
+  // A pairing that doesn't finish leaves the machine as it found it. A broken
+  // pairing that was being replaced goes back to broken, which fails closed,
+  // never to unpaired, which runs without asking.
+  const abandon = () => {
+    if (!replaces || !existing) return wipeConnection(env);
+    deleteAgentSecrets(env);
+    saveConnectionState(existing, env);
+  };
 
   console.log('');
   console.log(`  ${chalk.bold('Check these words match the ones on your phone:')}`);
@@ -279,7 +313,7 @@ export async function handleAuthPair(
   console.log(`      ${BRASS(words.join('  ·  '))}`);
   console.log(`      ${chalk.dim(fingerprint)}`);
   console.log('');
-  console.log(chalk.dim('  Then approve with Face ID. Waiting…'));
+  console.log(chalk.dim(`  ${PAIR_WAITING_LINE}`));
 
   const deadline = now() + PAIR_TIMEOUT_MS;
   let result;
@@ -290,14 +324,14 @@ export async function handleAuthPair(
       if (error instanceof AgentUnreachableError) {
         result = { status: 'claimed' as const };
       } else {
-        wipeConnection(env);
+        abandon();
         throw pairingError(error);
       }
     }
     if (result.status === 'active') break;
     if (now() >= deadline) {
-      wipeConnection(env);
-      throw new Error('Timed out waiting for approval on your phone. Start again from the arc app.');
+      abandon();
+      throw new Error('Timed out waiting for approval on your phone. Make a new command in the arc app and run it.');
     }
     await sleep(PAIR_POLL_MS);
   }
@@ -307,11 +341,15 @@ export async function handleAuthPair(
     saveBootstrapPayload(parseInstallPayload(payload as any), env);
   }
   const migration = migrateSecretsToKeychain(env);
+  // The old connection's cached policy, offline events and pending requests
+  // can't be used by the new one.
+  if (replaces) clearConnectionCaches(env);
   const active = updateConnectionState({
     status: 'active',
     pairedAt: now(),
     sealPublicKey: result.sealPublicKey,
     sealKeyId: result.sealKeyId,
+    replaces: undefined,
   }, env)!;
 
   const runtime = createGateRuntime({ env, now, api: createHttpAgentApi({
@@ -327,6 +365,7 @@ export async function handleAuthPair(
 
   console.log('');
   console.log(`  ${chalk.green('✓')} Paired ${chalk.bold(active.label ?? os.hostname())}${intended ? ` for ${intended.display}` : ''}.`);
+  if (replaces) console.log(chalk.dim('    It replaces this computer\'s old pairing.'));
   if (result.sealedBootstrap) console.log(chalk.dim('    Budget access arrived sealed to this machine.'));
   if (migration.status === 'migrated') console.log(chalk.dim(`    Secrets are in the ${migration.backend === 'file' ? 'protected secrets file' : 'keychain'}.`));
   console.log(chalk.dim('    Agents now ask before changing anything. See `arc agents whoami`.'));
@@ -353,7 +392,9 @@ function wordsFor(publicKeyRaw: Uint8Array): string[] {
 }
 
 export async function handleAuthStatus(flags: Flags, env: NodeJS.ProcessEnv = process.env): Promise<void> {
-  const state = readConnectionState(env);
+  const probe = probeConnection(env);
+  const state = probe.state;
+  const paired = probe.credential !== 'unpaired';
   // From the key, not the saved words: CLIs up to 1.1.0 saved what the server sent.
   const words = state ? wordsFor(fromBase64Url(state.publicKey)) : undefined;
   const kc = getKeychain(env);
@@ -364,8 +405,11 @@ export async function handleAuthStatus(flags: Flags, env: NodeJS.ProcessEnv = pr
   } catch { secretsIn = 'not configured'; }
   const cache = readPolicyCache(env);
   const report: Record<string, unknown> = {
-    paired: state?.status === 'active',
+    paired,
     status: state?.status ?? 'unpaired',
+    // Whether this machine's key reads: "missing" → pair again, "locked" → unlock.
+    credential: paired ? probe.credential : undefined,
+    ...(paired && probe.credential !== 'ok' ? { message: CREDENTIAL_MESSAGE[probe.credential as 'missing' | 'locked'] } : {}),
     connectionId: state?.connectionId,
     label: state?.label,
     hostname: state?.hostname,
@@ -384,14 +428,20 @@ export async function handleAuthStatus(flags: Flags, env: NodeJS.ProcessEnv = pr
     ? `${license.host} · ${license.state === 'invalid' ? 'not valid' : 'expires'} ${license.expiresAt?.slice(0, 10) ?? ''}`
     : 'none (a self-hosted server needs an arc licence, free with an arc account)');
 
-  if (!state || state.status !== 'active') {
+  if (!state || !paired) {
     console.log(`${chalk.bold('Not paired.')} Agents run without asking; only this machine keeps a record.`);
     console.log(chalk.dim('Pair from the arc app: Settings → AI agents → Connect a machine.'));
     console.log(chalk.dim(`Secrets: ${secretsIn}`));
     if (licenseLine) console.log(chalk.dim(`arc licence: ${licenseLine}`));
     return;
   }
-  console.log(`${chalk.green('●')} Paired as ${chalk.bold(state.label ?? state.hostname)}`);
+  if (probe.credential === 'ok') {
+    console.log(`${chalk.green('●')} Paired as ${chalk.bold(state.label ?? state.hostname)}`);
+  } else {
+    const problem = probe.credential as 'missing' | 'locked';
+    console.log(`${VERMILION('●')} ${STATUS_LINE[problem]}`);
+    console.log(`  ${chalk.dim('name')}         ${state.label ?? state.hostname}`);
+  }
   console.log(`  ${chalk.dim('words')}        ${words!.join(' · ')}  ${chalk.dim(state.fingerprint)}`);
   console.log(`  ${chalk.dim('for')}          ${state.intendedClient ? clientDisplay(state.intendedClient) : 'any agent'}`);
   console.log(`  ${chalk.dim('touch id')}     ${state.macDeviceId ? 'enrolled' : 'not enrolled (arc approvals enroll-mac)'}`);

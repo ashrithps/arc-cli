@@ -206,6 +206,12 @@ export interface PairClaimBody {
   platform: string;
   cliVersion: string;
   intendedClient?: string;
+  /**
+   * This machine's previous connection, whose key is gone. arcreactor revokes
+   * it when the new one is approved with Face ID; one that doesn't know the
+   * field ignores it, and the old connection stays listed until removed.
+   */
+  replaces?: string;
 }
 export interface PairClaimResponse { connectionId: string; fingerprint: string; words: string[] }
 export interface PairTokenBody { connectionId: string; credential: string /* b64url raw */ }

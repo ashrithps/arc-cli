@@ -22,11 +22,12 @@ import type { ClientIdentity } from './client-identity.js';
 import {
   agentsBaseUrl,
   isPaired,
-  loadConnection,
+  probeConnection,
   wipeConnection,
   type AgentConnection,
 } from './connection.js';
 import { wipeActualSecrets } from './credentials.js';
+import { CREDENTIAL_FIX, CREDENTIAL_MESSAGE, type CredentialFix, type CredentialProblem } from './credential-copy.js';
 import { describeOperation, type OperationDescription } from './describe.js';
 import { appendJournal, type JournalEntry } from './journal.js';
 import { deletePending, loadPending, savePending, type PendingCall } from './pending.js';
@@ -63,7 +64,7 @@ export class AgentDeniedError extends Error {
   constructor(
     public readonly kind: DenialKind,
     message: string,
-    public readonly details: { opId: string; reason?: string; requestId?: string } = { opId: '' }
+    public readonly details: { opId: string; reason?: string; requestId?: string; fix?: CredentialFix } = { opId: '' }
   ) {
     super(message);
     this.name = 'AgentDeniedError';
@@ -93,6 +94,8 @@ export interface GateRuntime {
   connection: AgentConnection | null;
   /** Paired per agent.json but the credential could not be read: fail closed. */
   credentialMissing: boolean;
+  /** Why it could not be read, when `credentialMissing`: gone (pair again) or locked (unlock). */
+  credentialProblem?: CredentialProblem;
   api: AgentApi | null;
   hostname: string;
 }
@@ -106,8 +109,12 @@ const defaultSleep = (ms: number, signal?: AbortSignal) =>
 export function createGateRuntime(overrides: Partial<GateRuntime> = {}): GateRuntime {
   const env = overrides.env ?? process.env;
   const now = overrides.now ?? Date.now;
-  const connection = overrides.connection !== undefined ? overrides.connection : loadConnection(env);
+  const probe = overrides.connection !== undefined ? null : probeConnection(env);
+  const connection = overrides.connection !== undefined ? overrides.connection : probe!.connection;
   const credentialMissing = overrides.credentialMissing ?? (!connection && isPaired(env));
+  const credentialProblem: CredentialProblem | undefined = !credentialMissing
+    ? undefined
+    : overrides.credentialProblem ?? ((probe ?? probeConnection(env)).credential === 'locked' ? 'locked' : 'missing');
   const api = overrides.api !== undefined
     ? overrides.api
     : connection
@@ -125,6 +132,7 @@ export function createGateRuntime(overrides: Partial<GateRuntime> = {}): GateRun
     sleep: overrides.sleep ?? defaultSleep,
     connection,
     credentialMissing,
+    credentialProblem,
     api,
     hostname: overrides.hostname ?? os.hostname(),
   };
@@ -184,9 +192,9 @@ export async function runGated<T>(req: GateRequest<T>): Promise<GateResult<T>> {
   if (!rt.connection || !rt.api) {
     if (rt.credentialMissing) {
       appendJournal({ ...j(journalBase), decision: 'deny', outcome: 'denied', reason: 'credential_unavailable' }, rt.env);
-      throw new AgentDeniedError('policy',
-        'This machine is paired with arc but its agent credential could not be read (is the keychain locked?). ' +
-        'Nothing runs until it can be.', { opId: op.id, reason: 'credential_unavailable' });
+      const problem = rt.credentialProblem ?? 'locked';
+      throw new AgentDeniedError('policy', CREDENTIAL_MESSAGE[problem],
+        { opId: op.id, reason: 'credential_unavailable', fix: CREDENTIAL_FIX[problem] });
     }
     return runLocally(req, rt, journalBase);
   }

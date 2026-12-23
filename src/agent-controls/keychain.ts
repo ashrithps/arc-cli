@@ -19,6 +19,11 @@
  * The service is `arc-cli`. A non-default arc home (`ARC_CONFIG_DIR`, or a
  * HOME other than the real one) namespaces it, so a second install — or a
  * test run — never reads or overwrites the main install's entries.
+ *
+ * `get` returns null only when the store says the item is not there. Any other
+ * failure (a locked keychain over SSH, no Secret Service bus, an unreadable
+ * secrets file) throws `KeychainLockedError`: "missing" is fixed by pairing
+ * again, "locked" by unlocking, and telling them apart is the whole point.
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -26,6 +31,14 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync as nodeSpawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { getArcHome } from '../runtime-paths.js';
+
+/** The store is there but could not be read: locked, no bus, or no permission. Never "not there". */
+export class KeychainLockedError extends Error {
+  constructor(detail: string) {
+    super(`The keychain could not be read (${detail}).`);
+    this.name = 'KeychainLockedError';
+  }
+}
 
 export interface Keychain {
   readonly name: 'macos-keychain' | 'secret-service' | 'file';
@@ -51,7 +64,9 @@ const SERVICE = 'arc-cli';
 export function keychainService(env: NodeJS.ProcessEnv = process.env): string {
   const home = path.resolve(getArcHome(env));
   const defaultHome = path.resolve(path.join(os.homedir(), '.arc-cli'));
-  if (!env.ARC_CONFIG_DIR && home === defaultHome) return SERVICE;
+  // ARC_CONFIG_DIR pointing at the default home is the default home: a tagged
+  // service there would orphan the key the plain one already holds.
+  if (home === defaultHome) return SERVICE;
   const tag = crypto.createHash('sha256').update(home).digest('hex').slice(0, 8);
   return `${SERVICE}-${tag}`;
 }
@@ -71,7 +86,7 @@ function createMacKeychain(service: string): Keychain {
     const r = run(['find-generic-password', '-s', service, '-a', key, '-w']);
     // 44 is errSecItemNotFound; anything else non-zero is a real failure.
     if (r.status === 44) return null;
-    if (r.status !== 0) throw new Error(`security find-generic-password failed (${r.status})`);
+    if (r.status !== 0) throw new KeychainLockedError(`security find-generic-password exited ${r.status ?? 'without a status'}`);
     return Buffer.from(r.stdout.replace(/\n$/, ''), 'base64').toString('utf-8');
   };
 
@@ -115,7 +130,7 @@ function createSecretToolKeychain(service: string): Keychain {
       const r = spawnImpl('secret-tool', ['lookup', ...attrs(key)], { encoding: 'utf-8', timeout: 10_000 });
       // lookup exits 1 both for "no such item" and for a missing bus; stderr tells them apart.
       if (r.status !== 0) {
-        if (r.error || (r.stderr && r.stderr.trim())) throw new Error('secret-tool lookup failed');
+        if (r.error || (r.stderr && r.stderr.trim())) throw new KeychainLockedError('secret-tool lookup failed');
         return null;
       }
       return r.stdout.length > 0 ? r.stdout : null;
@@ -149,8 +164,16 @@ export function getFileKeychain(env: NodeJS.ProcessEnv = process.env): Keychain 
 function createFileKeychain(env: NodeJS.ProcessEnv): Keychain {
   const file = secretsFilePath(env);
   const readAll = (): Record<string, string> => {
+    let raw: string;
     try {
-      return JSON.parse(fs.readFileSync(file, 'utf-8'));
+      raw = fs.readFileSync(file, 'utf-8');
+    } catch (error) {
+      // No file is "nothing stored"; a file arc may not read is not.
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
+      throw new KeychainLockedError(`${path.basename(file)}: ${(error as NodeJS.ErrnoException).code ?? 'unreadable'}`);
+    }
+    try {
+      return JSON.parse(raw);
     } catch {
       return {};
     }
@@ -204,6 +227,11 @@ export function getKeychain(env: NodeJS.ProcessEnv = process.env): Keychain | nu
   let kc: Keychain | null;
   if (forced === 'file') kc = createFileKeychain(env);
   else if (forced === 'none') kc = null;
+  else if (underTestRunner() && !forced) {
+    // A test file run without the isolation preload must never reach the
+    // owner's real keychain. `ARC_KEYCHAIN=os` opts a test in deliberately.
+    throw new Error('Refusing the real keychain under the test runner: set ARC_KEYCHAIN (the isolation preload sets it to "file").');
+  }
   else if (process.platform === 'darwin' && fs.existsSync(SECURITY)) kc = createMacKeychain(keychainService(env));
   else if (process.platform === 'linux' && hasSecretTool()) kc = createSecretToolKeychain(keychainService(env));
   else kc = null;
@@ -212,11 +240,37 @@ export function getKeychain(env: NodeJS.ProcessEnv = process.env): Keychain | nu
   return kc;
 }
 
-/** Read a secret, treating an unreachable store (locked over SSH, no bus) as absent. */
-export function readSecret(key: string, env: NodeJS.ProcessEnv = process.env): string | null {
+/**
+ * node --test marks the processes it runs test files in (NODE_TEST_CONTEXT);
+ * a test file run directly (`tsx tests/x.test.ts`) is the entry script. A
+ * plain `arc` run is neither.
+ */
+function underTestRunner(): boolean {
+  return !!process.env.NODE_TEST_CONTEXT || /\.test\.[cm]?[jt]s$/.test(process.argv[1] ?? '');
+}
+
+export type SecretState = 'ok' | 'missing' | 'locked';
+
+/** Read a secret and say why there isn't one: not stored ("missing") or not readable ("locked"). */
+export function probeSecret(
+  key: string,
+  env: NodeJS.ProcessEnv = process.env,
+  store: Keychain | null = getKeychain(env)
+): { state: 'ok'; value: string } | { state: 'missing' | 'locked' } {
   try {
-    return getKeychain(env)?.get(key) ?? null;
-  } catch {
-    return null;
+    const value = store?.get(key) ?? null;
+    return value ? { state: 'ok', value } : { state: 'missing' };
+  } catch (error) {
+    if (error instanceof KeychainLockedError) return { state: 'locked' };
+    throw error;
   }
+}
+
+/**
+ * Read a secret. Null means it is not stored (or this machine has no store);
+ * a store that is there but can't be read throws `KeychainLockedError`, so a
+ * locked keychain is never mistaken for an empty one.
+ */
+export function readSecret(key: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  return getKeychain(env)?.get(key) ?? null;
 }

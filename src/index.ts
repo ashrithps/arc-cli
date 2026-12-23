@@ -6,7 +6,7 @@ import 'dotenv/config';
 import * as fs from 'fs';
 import { pathToFileURL } from 'url';
 import { ActualClient } from './client.js';
-import { BackupManager } from './backup.js';
+import { BackupManager, moveOldBackupsAtStart } from './backup.js';
 import { SafeWriter } from './safe-writer.js';
 import { getBudgetPassword, getInstalledConfig, persistBudgetCatalog, saveBootstrapPayload } from './credential-store.js';
 import * as accounts from './operations/accounts.js';
@@ -44,6 +44,7 @@ import { startMcpServer, startHttpMcpServer } from './mcp/server.js';
 import * as ui from './ui/views.js';
 import { isPaired } from './agent-controls/connection.js';
 import { migrateSecretsToKeychain, keychainApiKey, keychainEncryptionPassword } from './agent-controls/credentials.js';
+import { KeychainLockedError } from './agent-controls/keychain.js';
 import { resolveCliOperation, type CliOperation } from './agent-controls/cli-operation.js';
 import { detectClientFromEnv } from './agent-controls/client-identity.js';
 import { createGateRuntime } from './agent-controls/gate.js';
@@ -148,13 +149,13 @@ async function handleFiles(client: ActualClient, flags: Record<string, string>) 
 }
 
 async function handleConnect(client: ActualClient, flags: Record<string, string>) {
-  const accts = await client.api.getAccounts();
-  if (isJson(flags)) return printJson(accts);
+  if (isJson(flags)) return printJson(await client.api.getAccounts());
+  // The table shows balances, which Actual's account records don't carry.
   ui.printConnection({
     serverURL: client.getConfig().serverURL,
     budgetSyncId: client.getConfig().budgetSyncId,
     encrypted: !!client.getConfig().encryptionPassword,
-  }, accts);
+  }, await accounts.listAccounts(client));
 }
 
 /** `--file` or `--lines '<json>'` (major units) plus the statement flags → a StatementInput. */
@@ -1075,7 +1076,7 @@ function handleConfigCommand(sub: string, flags: Record<string, string>) {
           ? { customHeaders: config.customHeaders?.map(h => h.name) ?? 'keychain' }
           : {}),
         ...(config.cliLicense ? { cliLicense: describeCliLicense(config.cliLicense) } : {}),
-        hasApiKey: !!config.apiKey || (config.secretsIn === 'keychain' && !!keychainApiKey()),
+        hasApiKey: !!config.apiKey || (config.secretsIn === 'keychain' && keychainHasApiKey()),
         hasEncryptionPassword: !!config.encryptionPassword ||
           (config.secretsIn === 'keychain' && !!keychainEncryptionPassword()),
         budgets: Object.fromEntries(
@@ -1804,8 +1805,8 @@ export async function executeParsedCommand(
  * agent skill directories get refreshed. A second implementation would drift
  * from it immediately.
  *
- * Config is untouched: the installer only replaces `~/.arc-cli/app`, while
- * credentials live in `~/.arc-cli/config.json`.
+ * Config and backups are untouched: the installer only replaces
+ * `~/.arc-cli/app`, and moves anything personal out of it first.
  */
 /**
  * `arc wake` — bring a sleeping server up before doing real work.
@@ -1913,7 +1914,12 @@ async function runInstaller(): Promise<void> {
   const { spawn } = await import('node:child_process');
   console.log('Updating…');
 
-  const res = await fetch(INSTALLER_URL, { cache: 'no-store' } as RequestInit);
+  // Uncompressed, like the version check: the CDN's gzipped copy can stay a
+  // release behind for minutes (see fetchPublishedVersion).
+  const res = await fetch(INSTALLER_URL, {
+    cache: 'no-store',
+    headers: { 'accept-encoding': 'identity', 'cache-control': 'no-cache' },
+  } as RequestInit);
   if (!res.ok) {
     throw new Error(
       `Could not download the installer (HTTP ${res.status}). ` +
@@ -1942,6 +1948,8 @@ export async function main(
   mcpLauncher: (options?: { agent?: string }) => Promise<void> = startMcpServer
 ) {
   const { command, subcommand, flags, positional } = parseArgs(argv);
+
+  moveOldBackupsAtStart();
 
   if (command === 'help' || flags.help === 'true') { printHelp(); return; }
 
@@ -1986,9 +1994,9 @@ export async function main(
     const backup = new BackupManager();
     const sub = subcommand;
     if (sub === 'list') {
-      ui.printBackups(backup.listBackups());
+      ui.printBackups(backup.listBackups(), backup.getBackupDir());
     } else if (sub === 'clean') {
-      backup.cleanOldBackups(parseInt(getFlag(flags, 'keep') || '10'));
+      backup.cleanOldBackups(Number(getFlag(flags, 'keep') || '10'));
     }
     return;
   }
@@ -2207,4 +2215,14 @@ export async function runDataCommand(
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main();
+}
+
+/** `arc config show`: whether the keychain holds the server password; a locked keychain says so instead of crashing. */
+function keychainHasApiKey(): boolean | 'keychain_locked' {
+  try {
+    return !!keychainApiKey();
+  } catch (error) {
+    if (error instanceof KeychainLockedError) return 'keychain_locked';
+    throw error;
+  }
 }

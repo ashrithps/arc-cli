@@ -9,7 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getArcHome } from '../runtime-paths.js';
-import { getFileKeychain, getKeychain, type Keychain } from './keychain.js';
+import { getFileKeychain, getKeychain, probeSecret, type Keychain } from './keychain.js';
 import { SECRET_KEYS } from './credentials.js';
 
 /** Default arcreactor site (budgetarc `EXPO_PUBLIC_ARCREACTOR_API_URL`) + the agents prefix. */
@@ -34,6 +34,12 @@ export interface AgentConnectionState {
   macDeviceId?: string;
   /** The CLI version whose catalog was last uploaded. */
   catalogVersion?: string;
+  /**
+   * Set while a pairing that replaces this machine's broken one waits for Face
+   * ID: the old connection's id. Until it is approved the machine still counts
+   * as paired, so an abandoned re-pair fails closed instead of unenforced.
+   */
+  replaces?: string;
 }
 
 export interface AgentConnection {
@@ -103,18 +109,38 @@ export function updateConnectionState(
   return next;
 }
 
+/**
+ * Can this machine's agent credential be read?
+ * - `ok`: yes; `missing`: the store says it isn't there (pair again);
+ * - `locked`: the store is there but won't answer (unlock it);
+ * - `unpaired`: there is no finished pairing to have a credential for.
+ */
+export type CredentialState = 'ok' | 'missing' | 'locked' | 'unpaired';
+
+export interface ConnectionProbe {
+  state: AgentConnectionState | null;
+  credential: CredentialState;
+  connection: AgentConnection | null;
+}
+
+/** This machine's pairing and whether its key reads, without swallowing a locked keychain as "missing". */
+export function probeConnection(env: NodeJS.ProcessEnv = process.env): ConnectionProbe {
+  const state = readConnectionState(env);
+  if (!state || !isPairedState(state)) return { state, credential: 'unpaired', connection: null };
+  // A replacement still waiting for Face ID has a key, but not one arc accepts yet.
+  if (state.status !== 'active') return { state, credential: 'missing', connection: null };
+  const read = probeSecret(SECRET_KEYS.agentCredential, env, agentSecretStore(env));
+  if (read.state !== 'ok') return { state, credential: read.state, connection: null };
+  return { state, credential: 'ok', connection: { state, credential: read.value } };
+}
+
 /** The active connection, or null when this machine is not paired (or pairing never finished). */
 export function loadConnection(env: NodeJS.ProcessEnv = process.env): AgentConnection | null {
-  const state = readConnectionState(env);
-  if (!state || state.status !== 'active') return null;
-  let credential: string | null = null;
-  try {
-    credential = agentSecretStore(env).get(SECRET_KEYS.agentCredential);
-  } catch {
-    credential = null;
-  }
-  if (!credential) return null;
-  return { state, credential };
+  return probeConnection(env).connection;
+}
+
+function isPairedState(state: AgentConnectionState): boolean {
+  return state.status === 'active' || (state.status === 'claimed' && !!state.replaces);
 }
 
 /**
@@ -122,19 +148,35 @@ export function loadConnection(env: NodeJS.ProcessEnv = process.env): AgentConne
  *
  * Deliberately true when agent.json says active even if the credential cannot
  * be read (a locked keychain over SSH): that must fail closed, not quietly
- * fall back to the unpaired, unenforced path.
+ * fall back to the unpaired, unenforced path. A re-pair that replaces a broken
+ * pairing counts too until it finishes.
  */
 export function isPaired(env: NodeJS.ProcessEnv = process.env): boolean {
-  return readConnectionState(env)?.status === 'active';
+  const state = readConnectionState(env);
+  return !!state && isPairedState(state);
 }
 
-/** Forget this machine's connection: keys, cached policy, pending requests. The journal stays. */
-export function wipeConnection(env: NodeJS.ProcessEnv = process.env): void {
-  const paths = agentPaths(env);
+/** Delete this machine's agent keys from its store, best effort. */
+export function deleteAgentSecrets(env: NodeJS.ProcessEnv = process.env): void {
   const store = agentSecretStore(env);
   for (const key of [SECRET_KEYS.agentCredential, SECRET_KEYS.agentPrivateKey]) {
     try { store.delete(key); } catch { /* best effort */ }
   }
-  for (const file of [paths.state, paths.policyCache, paths.auditCache, paths.spool]) fs.rmSync(file, { force: true });
+}
+
+/**
+ * Drop what belonged to a connection besides its keys and agent.json: cached
+ * policy, the audit cache, offline events, pending requests. The journal stays.
+ */
+export function clearConnectionCaches(env: NodeJS.ProcessEnv = process.env): void {
+  const paths = agentPaths(env);
+  for (const file of [paths.policyCache, paths.auditCache, paths.spool]) fs.rmSync(file, { force: true });
   fs.rmSync(paths.pendingDir, { recursive: true, force: true });
+}
+
+/** Forget this machine's connection: keys, cached policy, pending requests. The journal stays. */
+export function wipeConnection(env: NodeJS.ProcessEnv = process.env): void {
+  deleteAgentSecrets(env);
+  fs.rmSync(agentPaths(env).state, { force: true });
+  clearConnectionCaches(env);
 }

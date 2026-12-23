@@ -51,7 +51,8 @@ export function printAccounts(accounts: any[]) {
   }
 
   // Total
-  const totalBal = accounts.reduce((s: number, a: any) => s + (a.balance_current || 0), 0);
+  // `balance` is in the budget's own currency (minor units), so it is what adds up.
+  const totalBal = accounts.reduce((s: number, a: any) => s + (a.balance || 0), 0);
   console.log('');
   console.log(`  ${colors.dim(sym.dash.repeat(40))}`);
   console.log(`  ${'Total'.padEnd(32)} ${formatAmount(totalBal)}`);
@@ -61,11 +62,20 @@ export function printAccounts(accounts: any[]) {
 function printAccountGroup(accounts: any[]) {
   const maxName = Math.max(...accounts.map((a: any) => a.name.length), 20);
   for (const a of accounts) {
-    const bal = a.balance_current || 0;
+    const bal = a.balance || 0;
     const icon = getAccountIcon(a.type || 'checking');
     const name = a.name.padEnd(maxName + 2);
-    console.log(`    ${icon} ${chalk.white(name)} ${formatAmount(bal)}`);
+    // An account kept in another currency also shows what it holds in that currency.
+    const native = a.currency && typeof a.nativeBalance === 'number'
+      ? `  ${colors.dim(`${a.currency} ${formatPlain(a.nativeBalance)}`)}`
+      : '';
+    console.log(`    ${icon} ${chalk.white(name)} ${formatAmount(bal)}${native}`);
   }
+}
+
+function formatPlain(cents: number): string {
+  const formatted = Math.abs(cents / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return cents < 0 ? `-${formatted}` : formatted;
 }
 
 function getAccountIcon(type: string): string {
@@ -271,8 +281,9 @@ export function printSchedules(schedules: any[]) {
 
 // ── Backups ───────────────────────────────────────────────────
 
-export function printBackups(backups: string[]) {
+export function printBackups(backups: string[], dir: string) {
   console.log(header(`Backups (${backups.length})`));
+  console.log(`  ${colors.muted(dir)}`);
 
   if (backups.length === 0) {
     console.log(`  ${colors.muted('No backups found.')}`);
