@@ -1395,7 +1395,7 @@ arc portfolio dividends --from 2026-01-01 --to 2026-12-31 --json
 - mode: **read**
 - risk: **read** · approval under Standard: **runs**
 - mcp tool: `arc_portfolio_history`
-- Daily portfolio value series from the app's month-sharded position history (#pfhist:v1 notes), summed across accounts, with per-account latest value and top movers.
+- Daily portfolio value series from the app's position history (#pfhist:v1 notes), summed across accounts, with per-account latest value and top movers.
 
 ```bash
 arc portfolio history

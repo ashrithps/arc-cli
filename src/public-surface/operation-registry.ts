@@ -1348,7 +1348,7 @@ export const PUBLIC_OPERATIONS: readonly PublicOperation[] = [
     mcpTool: "arc_portfolio_history",
     mode: "read",
     risk: "read",
-    description: "Daily portfolio value series from the app's month-sharded position history (#pfhist:v1 notes), summed across accounts, with per-account latest value and top movers.",
+    description: "Daily portfolio value series from the app's position history (#pfhist:v1 notes), summed across accounts, with per-account latest value and top movers.",
     examples: ["arc portfolio history", "arc portfolio history --account 'IBKR' --from 2026-06-01 --json"],
     inputSchema: {
       account: accountRef.optional(),

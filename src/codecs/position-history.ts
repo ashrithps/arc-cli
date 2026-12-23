@@ -4,17 +4,21 @@
  * shards and the CLI only reads them, so do not "tidy" the wire format.
  * tests/portfolio-history.test.ts pins the exact string the app emits.
  *
- * MONTH-SHARDED, one note per (account, month):
+ * Two kinds of note, same body:
  *
- *   id:   portfolio-history-{accountId}-{YYYY-MM}
+ *   id:   portfolio-history-{accountId}-{YYYY-MM}     a month, up to arc 1.0.74
+ *   id:   portfolio-history-{accountId}-{YYYY-MM-DD}  a day, from arc 1.0.75
  *   body: #pfhist:v1:<base64(JSON)>  →  { v:1, days:[{ d, p:{symbol:cents} }] }
  *
- * Only the current month's shard is ever rewritten; past months are frozen,
- * which is the whole reason the app sharded. The app keeps
- * `HISTORY_CAP_MONTHS` shards and prunes older ones on accrual. Values are the
- * app's budget-currency cents (same units as `#hold`).
+ * 1.0.75 leaves the month notes as they are and adds days beside them, and a
+ * phone on an older version keeps writing its month, so a budget can hold both
+ * for the same day. The day's own note wins, whichever was written last: see
+ * `sortHistoryNotes`. The app keeps `HISTORY_CAP_MONTHS` months of either and
+ * prunes older ones on accrual. Values are the app's budget-currency cents
+ * (same units as `#hold`).
  *
  * The CLI never writes these — the encoder exists only for round-trip tests.
+ * A month written back whole loses the days another phone added to it.
  *
  * Pure module — no client, no IO.
  */
@@ -22,15 +26,32 @@
 export const PFHIST_PREFIX = '#pfhist:v1:';
 const NOTE_PREFIX = 'portfolio-history-';
 
-/** How many monthly shards the app retains (~5y). */
+/** How many months the app retains (~5y). */
 export const HISTORY_CAP_MONTHS = 60;
 
-/** Extract the "YYYY-MM" from a month-shard note id (null if it doesn't match). */
-export function ymOfNoteId(accountId: string, noteId: string): string | null {
+/** What a history note covers: "YYYY-MM" or "YYYY-MM-DD" (null if it isn't one of the account's). */
+export function periodOfNoteId(accountId: string, noteId: string): string | null {
   const prefix = `${NOTE_PREFIX}${accountId}-`;
   if (!noteId.startsWith(prefix)) return null;
-  const ym = noteId.slice(prefix.length);
-  return /^\d{4}-\d{2}$/.test(ym) ? ym : null;
+  const period = noteId.slice(prefix.length);
+  return /^\d{4}-\d{2}(-\d{2})?$/.test(period) ? period : null;
+}
+
+/**
+ * An account's history notes in the order `decodeAllMonths` has to read them:
+ * by id, so a month comes before its own days and the day's note wins. Rows
+ * come out of the database in no such order.
+ */
+export function sortHistoryNotes(
+  accountId: string,
+  notes: ReadonlyArray<{ id: string; note: string }>,
+): Array<{ period: string; note: string }> {
+  return notes
+    .flatMap(n => {
+      const period = periodOfNoteId(accountId, n.id);
+      return period ? [{ period, note: n.note }] : [];
+    })
+    .sort((a, b) => (a.period < b.period ? -1 : a.period > b.period ? 1 : 0));
 }
 
 /** One day's per-ticker values (symbol → market value in app-base cents). */
@@ -57,8 +78,8 @@ export interface Mover {
 }
 
 /**
- * Decode one month-shard note. Tolerates a bare line or a multi-line note.
- * Returns that month's days sorted ascending; [] if absent/malformed (no throw).
+ * Decode one history note, a month's or a day's. Tolerates a bare line or a multi-line note.
+ * Returns its days sorted ascending; [] if absent/malformed (no throw).
  */
 export function decodePositionHistory(noteText: string | null | undefined): HistoryDay[] {
   if (!noteText) return [];
@@ -79,15 +100,16 @@ export function decodePositionHistory(noteText: string | null | undefined): Hist
   }
 }
 
-/** Encode one month's days to a `#pfhist:v1:<base64>` line. */
+/** Encode days to a `#pfhist:v1:<base64>` line. */
 export function encodePositionHistory(days: HistoryDay[]): string {
   const blob: PfHistBlob = { v: 1, days };
   return `${PFHIST_PREFIX}${Buffer.from(JSON.stringify(blob), 'utf8').toString('base64')}`;
 }
 
 /**
- * Decode + concatenate many month-shard notes into one ascending day series.
- * Dedupes by date (last wins) so overlapping shards never double-count.
+ * Decode + concatenate an account's history notes, months and days, into one
+ * ascending day series. Dedupes by date (last wins) so overlapping notes never
+ * double-count; pass them in `sortHistoryNotes` order.
  */
 export function decodeAllMonths(noteTexts: Array<string | null | undefined>): HistoryDay[] {
   const byDate = new Map<string, HistoryDay>();

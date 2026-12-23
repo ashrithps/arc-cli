@@ -749,7 +749,7 @@ Track investment holdings and trade activity (read-only). Investment data lives 
   arc portfolio dividends
   ```
 
-- **`arc portfolio history`** — Daily portfolio value series from the app's month-sharded position history (#pfhist:v1 notes), summed across accounts, with per-account latest value and top movers. _Approval: runs._
+- **`arc portfolio history`** — Daily portfolio value series from the app's position history (#pfhist:v1 notes), summed across accounts, with per-account latest value and top movers. _Approval: runs._
 
   ```bash
   arc portfolio history

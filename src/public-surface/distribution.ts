@@ -21,7 +21,7 @@ import { PUBLIC_OPERATIONS } from "./operation-registry.js";
 import { DEFAULT_RECIPES_DIR, loadRecipes, type Recipe } from "./recipes.js";
 
 /** arc's release version: the MCP server's reported version, server.json and the plugin. */
-export const ARC_RELEASE_VERSION = "1.1.0";
+export const ARC_RELEASE_VERSION = "1.1.1";
 
 /**
  * The MCP Registry name. Domain-verified (`arc.moi` reversed), not

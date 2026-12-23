@@ -19,7 +19,7 @@ import { getLocalVersion } from '../version.js';
 import { AgentApiError, AgentUnreachableError, createHttpAgentApi } from './api.js';
 import { approveWithMac, parseScope } from './approve-mac.js';
 import { buildCatalog } from './catalog.js';
-import { fingerprintOf, sha256Hex, toBase64Url } from './canonical.js';
+import { fingerprintOf, fromBase64Url, sha256Hex, toBase64Url } from './canonical.js';
 import { argsFromArgv, type ParsedCommand } from './cli-operation.js';
 import { isInteractive, nonTtyWaitMs, ttyWait } from './cli-wait.js';
 import { clientDisplay, detectClientFromEnv, parseIntendedClient } from './client-identity.js';
@@ -234,6 +234,9 @@ export async function handleAuthPair(
   const fingerprint = fingerprintOf(keys.publicKey);
 
   const anon = createHttpAgentApi({ baseUrl, fetchImpl: options.fetchImpl });
+  // Everything shown for comparison comes from this machine's own key. A server
+  // that hands the phone another key could name that key's words here too.
+  const words = wordsFor(keys.publicKey);
   const claim = await anon.pairClaim({
     pairToken: token,
     publicKey,
@@ -242,9 +245,15 @@ export async function handleAuthPair(
     platform: `${process.platform}-${process.arch}`,
     cliVersion: buildCatalog().cliVersion,
     intendedClient: intended?.key,
-  });
+  }).catch(error => { throw pairingError(error); });
   if (claim.fingerprint !== fingerprint) {
     throw new Error('arcreactor answered with a fingerprint for a different key. Not pairing.');
+  }
+  if (claim.words?.length && String(claim.words) !== String(words)) {
+    throw new Error(
+      'arc\'s server sent the words of a different key, so this computer was not connected. ' +
+      'Don\'t approve it on your phone. Start again from the arc app.'
+    );
   }
 
   const store = agentSecretStore(env);
@@ -254,7 +263,7 @@ export async function handleAuthPair(
     connectionId: claim.connectionId,
     status: 'claimed',
     fingerprint,
-    words: claim.words?.length ? claim.words : wordsFor(keys.publicKey),
+    words,
     publicKey,
     hostname: os.hostname(),
     apiBase: baseUrl,
@@ -267,7 +276,7 @@ export async function handleAuthPair(
   console.log('');
   console.log(`  ${chalk.bold('Check these words match the ones on your phone:')}`);
   console.log('');
-  console.log(`      ${BRASS(state.words.join('  ·  '))}`);
+  console.log(`      ${BRASS(words.join('  ·  '))}`);
   console.log(`      ${chalk.dim(fingerprint)}`);
   console.log('');
   console.log(chalk.dim('  Then approve with Face ID. Waiting…'));
@@ -282,11 +291,7 @@ export async function handleAuthPair(
         result = { status: 'claimed' as const };
       } else {
         wipeConnection(env);
-        const code = error instanceof AgentApiError ? error.code : '';
-        if (code === 'DENIED') throw new Error('Pairing was turned down on your phone.');
-        if (code === 'PAIR_EXPIRED') throw new Error('The pairing code expired. Start again from the arc app.');
-        if (code === 'PAIR_USED') throw new Error('That pairing code was already used. Start again from the arc app.');
-        throw error;
+        throw pairingError(error);
       }
     }
     if (result.status === 'active') break;
@@ -327,6 +332,21 @@ export async function handleAuthPair(
   console.log(chalk.dim('    Agents now ask before changing anything. See `arc agents whoami`.'));
 }
 
+/**
+ * What to say when a pairing call is refused. Never the server's own text:
+ * printed beside a pairing, it could name the words the phone shows.
+ */
+function pairingError(error: unknown): unknown {
+  if (!(error instanceof AgentApiError)) return error;
+  switch (error.code) {
+    case 'DENIED': return new Error('Pairing was turned down on your phone.');
+    case 'PAIR_EXPIRED': return new Error('The pairing code expired. Start again from the arc app.');
+    case 'PAIR_USED': return new Error('That pairing code was already used. Start again from the arc app.');
+    case 'RATE_LIMITED': return new Error('Too many pairing attempts right now. Wait a minute, then start again from the arc app.');
+    default: return new Error(`arc's server refused the pairing (HTTP ${error.status}). Start again from the arc app.`);
+  }
+}
+
 function wordsFor(publicKeyRaw: Uint8Array): string[] {
   const digest = Buffer.from(sha256Hex(publicKeyRaw), 'hex');
   return [...digest.subarray(0, 4)].map(b => FINGERPRINT_WORDS[b]);
@@ -334,6 +354,8 @@ function wordsFor(publicKeyRaw: Uint8Array): string[] {
 
 export async function handleAuthStatus(flags: Flags, env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const state = readConnectionState(env);
+  // From the key, not the saved words: CLIs up to 1.1.0 saved what the server sent.
+  const words = state ? wordsFor(fromBase64Url(state.publicKey)) : undefined;
   const kc = getKeychain(env);
   let secretsIn = 'config file';
   try {
@@ -348,7 +370,7 @@ export async function handleAuthStatus(flags: Flags, env: NodeJS.ProcessEnv = pr
     label: state?.label,
     hostname: state?.hostname,
     fingerprint: state?.fingerprint,
-    words: state?.words,
+    words,
     intendedClient: state?.intendedClient,
     macApprover: !!state?.macDeviceId,
     secretsIn,
@@ -370,7 +392,7 @@ export async function handleAuthStatus(flags: Flags, env: NodeJS.ProcessEnv = pr
     return;
   }
   console.log(`${chalk.green('●')} Paired as ${chalk.bold(state.label ?? state.hostname)}`);
-  console.log(`  ${chalk.dim('words')}        ${state.words.join(' · ')}  ${chalk.dim(state.fingerprint)}`);
+  console.log(`  ${chalk.dim('words')}        ${words!.join(' · ')}  ${chalk.dim(state.fingerprint)}`);
   console.log(`  ${chalk.dim('for')}          ${state.intendedClient ? clientDisplay(state.intendedClient) : 'any agent'}`);
   console.log(`  ${chalk.dim('touch id')}     ${state.macDeviceId ? 'enrolled' : 'not enrolled (arc approvals enroll-mac)'}`);
   console.log(`  ${chalk.dim('secrets')}      ${secretsIn}`);

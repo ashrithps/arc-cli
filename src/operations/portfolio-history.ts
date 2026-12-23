@@ -2,16 +2,17 @@
  * Portfolio history — realized P/L, dividends and the daily value series.
  *
  * The `portfolio` group reads the CURRENT state (`#investment:`, `#hold:v1:`,
- * `#act:` transactions). The arc app also keeps three history blobs, each in
- * its own note so it survives a device restore:
+ * `#act:` transactions). The arc app also keeps three histories, in notes of
+ * their own so they survive a device restore:
  *
  *   portfolio-trades-{accountId}             #trades:v1:   closed trades
  *   portfolio-dividends-{accountId}          #divs:v1:     dividends paid
- *   portfolio-history-{accountId}-{YYYY-MM}  #pfhist:v1:   per-ticker daily value
+ *   portfolio-history-{accountId}-{YYYY-MM}     #pfhist:v1:   per-ticker daily value,
+ *   portfolio-history-{accountId}-{YYYY-MM-DD}  #pfhist:v1:   a day each from arc 1.0.75
  *
  * Everything here is READ-ONLY. The app owns these notes and appends to them
- * on every brokerage sync; the history shards in particular are frozen once
- * their month ends, so a CLI write could only do damage.
+ * on every brokerage sync; a value-history note written back from here could
+ * only lose a day another phone added.
  *
  * All money is integer CENTS. The win/loss maths mirrors the app's
  * `utils/tradeAnalytics.ts` but runs on the stored `TradeRecord`s directly.
@@ -24,7 +25,7 @@ import {
   decodeAllMonths,
   historyTotalSeries,
   topMovers,
-  ymOfNoteId,
+  sortHistoryNotes,
   type HistoryDay,
   type HistoryPoint,
   type Mover,
@@ -412,7 +413,7 @@ export function mergeSeries(series: HistoryPoint[][]): HistoryPoint[] {
 export interface HistoryAccountSummary {
   accountId: string;
   account: string;
-  /** Month shards found (YYYY-MM, ascending). */
+  /** Months with history (YYYY-MM, ascending), whether kept as a month or as days. */
   months: string[];
   /** Days inside the requested range. */
   days: number;
@@ -438,8 +439,8 @@ export interface HistoryReport {
 const MOVER_LIMIT = 5;
 
 /**
- * Daily value series from the app's month-sharded `#pfhist:v1:` notes, merged
- * across shards and then across accounts. Accounts are merged on their full
+ * Daily value series from the app's `#pfhist:v1:` notes, months and days
+ * merged per account and then across accounts. Accounts are merged on their full
  * history before the range is applied, so an account that did not change
  * inside the window still contributes its last known value.
  */
@@ -453,13 +454,8 @@ export async function history(
   const perAccount: HistoryPoint[][] = [];
   const summaries: HistoryAccountSummary[] = [];
   for (const acct of accounts) {
-    const shards = historyNotes
-      .map(n => ({ ym: ymOfNoteId(acct.id, n.id), note: n.note }))
-      .filter((s): s is { ym: string; note: string } => s.ym !== null)
-      .sort((a, b) => a.ym.localeCompare(b.ym));
-    if (shards.length === 0) continue;
-
-    const allDays = decodeAllMonths(shards.map(s => s.note));
+    const kept = sortHistoryNotes(acct.id, historyNotes);
+    const allDays = decodeAllMonths(kept.map(n => n.note));
     if (allDays.length === 0) continue;
     perAccount.push(historyTotalSeries(allDays));
 
@@ -468,7 +464,7 @@ export async function history(
     summaries.push({
       accountId: acct.id,
       account: acct.name,
-      months: shards.map(s => s.ym),
+      months: [...new Set(kept.map(n => n.period.slice(0, 7)))],
       days: days.length,
       firstDate: days[0]?.d ?? null,
       lastDate: days[days.length - 1]?.d ?? null,

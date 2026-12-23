@@ -12,7 +12,7 @@
  *   budget-{YYYY-MM}                       budget-ops log
  *   portfolio-trades-{accountId}           #trades:v1:
  *   portfolio-dividends-{accountId}        #divs:v1:
- *   portfolio-history-{accountId}-{YYYY-MM} #pfhist:v1:
+ *   portfolio-history-{accountId}-{YYYY-MM[-DD]} #pfhist:v1: (read-only here)
  *
  * `notes-save` replaces the **entire** note body. So every write here is
  * read-modify-write, and `mutateNote` performs its read *inside* the
@@ -51,15 +51,6 @@ export function tradeNoteId(accountId: string): string {
 
 export function dividendNoteId(accountId: string): string {
   return `portfolio-dividends-${accountId}`;
-}
-
-export function historyNoteId(accountId: string, month: string): string {
-  return `portfolio-history-${accountId}-${month}`;
-}
-
-/** Prefix matching every month shard for one account. */
-export function historyNotePrefix(accountId: string): string {
-  return `portfolio-history-${accountId}-`;
 }
 
 /** Recover the bare account id from an `account-`-prefixed note id. */
