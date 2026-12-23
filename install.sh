@@ -178,6 +178,133 @@ EOF
   chmod +x "${launcher}"
 }
 
+# ─── A person's own files ───────────────────────────────────────────────────
+# An update replaces ${APP_DIR}, so everything in it that isn't arc's is moved
+# out first. If any of that fails the install stops with the old app in place.
+# Up to 1.1.1 arc kept its budget backups in there, and `arc update` in those
+# versions downloads and runs this script, so this is what saves them.
+
+BACKUPS_DIR="${ARC_HOME}/backups"
+KEPT_ROOT="${ARC_HOME}/kept-files"
+SHIPPED_LIST=".arc-shipped-files"
+KEPT_DIR=""
+
+stop_before_removing() {
+  fail "$1"
+  fail "The install stopped and nothing was removed. The arc you had is still installed."
+  exit 1
+}
+
+# free_name PATH — PATH, or PATH with -2, -3… before its extension if taken.
+free_name() {
+  local target="$1" stem ext n=2
+  case "${target##*/}" in
+    ?*.tar.gz) ext=".tar.gz" ;;
+    ?*.*)      ext=".${target##*.}" ;;
+    *)         ext="" ;;
+  esac
+  stem="${target%"${ext}"}"
+  while [[ -e "${target}" || -L "${target}" ]]; do
+    target="${stem}-${n}${ext}"
+    n=$((n + 1))
+  done
+  printf '%s' "${target}"
+}
+
+# move_file SRC DEST — never overwrites; DEST must be free. A copy to another
+# disk is compared before the original goes.
+move_file() {
+  mkdir -p "$(dirname "$2")" || return 1
+  if [[ -L "$1" ]]; then
+    ln -s "$(readlink "$1")" "$2" || return 1
+  elif ! ln "$1" "$2" 2>/dev/null; then
+    [[ ! -e "$2" ]] || return 1
+    if ! cp -p "$1" "$2" || ! cmp -s "$1" "$2"; then
+      rm -f "$2"
+      return 1
+    fi
+  fi
+  rm -f "$1"
+}
+
+# rescue_backups APP — moves APP/backups into ${BACKUPS_DIR}.
+rescue_backups() {
+  local from="$1/backups" list="${WORK_DIR}/backups.list" file dest moved=0
+  # A link to a folder elsewhere stays one: the files are safe where they are.
+  if [[ -L "${from}" && -d "${from}" ]]; then
+    if [[ ! -e "${BACKUPS_DIR}" && ! -L "${BACKUPS_DIR}" ]]; then
+      ln -s "$(cd "${from}" && pwd -P)" "${BACKUPS_DIR}" || return 1
+      ok "your backups are at ${BACKUPS_DIR}"
+    fi
+    return 0
+  fi
+  [[ -d "${from}" ]] || return 0
+  find "${from}" ! -type d ! -name .DS_Store -print0 > "${list}" || return 1
+  [[ -s "${list}" ]] || return 0
+  mkdir -p "${BACKUPS_DIR}" || return 1
+  [[ -L "${BACKUPS_DIR}" ]] || chmod 700 "${BACKUPS_DIR}" || return 1
+  while IFS= read -r -d '' file; do
+    dest="${BACKUPS_DIR}/${file#"${from}/"}"
+    # The same backup, already there.
+    if [[ -f "${dest}" && ! -L "${file}" ]] && cmp -s "${file}" "${dest}"; then continue; fi
+    dest="$(free_name "${dest}")"
+    move_file "${file}" "${dest}" || return 1
+    moved=$((moved + 1))
+  done < "${list}"
+  if [[ "${moved}" -eq 1 ]]; then ok "moved 1 backup to ${BACKUPS_DIR}"
+  elif [[ "${moved}" -gt 1 ]]; then ok "moved ${moved} backups to ${BACKUPS_DIR}"; fi
+}
+
+# keep_personal_files APP — moves files arc didn't put in APP, and arc files
+# changed since the install, to a new folder in ${KEPT_ROOT}. Arc's own are the
+# ones it listed at install time; versions before 1.1.2 made no list, so there
+# it is whatever the new version ships too.
+keep_personal_files() {
+  local app="$1" list="${WORK_DIR}/app.list" file rel installed_at
+  [[ -d "${app}" ]] || return 0
+  installed_at="${app}/package-lock.json"   # written once, at the end of an install
+  find "${app}/" \( -path "${app}/node_modules" -o -path "${app}//node_modules" \
+    -o -path "${app}/backups" -o -path "${app}//backups" \) -prune \
+    -o ! -type d ! -name .DS_Store -print0 > "${list}" || return 1
+  while IFS= read -r -d '' file; do
+    rel="${file#"${app}/"}"
+    rel="${rel#/}"
+    case "${rel}" in
+      package-lock.json|.arc-runtime-node|.arc-runtime-abi|"${SHIPPED_LIST}") continue ;;
+    esac
+    if [[ ! -e "${installed_at}" || ! "${file}" -nt "${installed_at}" ]]; then
+      if [[ -f "${app}/${SHIPPED_LIST}" ]]; then
+        grep -qxF -e "${rel}" "${app}/${SHIPPED_LIST}" && continue
+      elif [[ -e "${SOURCE_DIR}/${rel}" ]]; then
+        continue
+      fi
+    fi
+    if [[ -z "${KEPT_DIR}" ]]; then
+      KEPT_DIR="$(free_name "${KEPT_ROOT}/$(date +%Y-%m-%d-%H%M%S)")"
+      mkdir -p "${KEPT_DIR}" && chmod 700 "${KEPT_ROOT}" "${KEPT_DIR}" || return 1
+    fi
+    move_file "${file}" "$(free_name "${KEPT_DIR}/${rel}")" || return 1
+  done < "${list}"
+}
+
+# return_personal_files — puts kept files back where they were, except where
+# the new version has a file of its own.
+return_personal_files() {
+  [[ -n "${KEPT_DIR}" ]] || return 0
+  local list="${WORK_DIR}/kept.list" file rel returned=0
+  find "${KEPT_DIR}" ! -type d -print0 > "${list}" || return 1
+  while IFS= read -r -d '' file; do
+    rel="${file#"${KEPT_DIR}/"}"
+    [[ ! -e "${APP_DIR}/${rel}" && ! -L "${APP_DIR}/${rel}" ]] || continue
+    move_file "${file}" "${APP_DIR}/${rel}" || return 1
+    returned=$((returned + 1))
+  done < "${list}"
+  find "${KEPT_DIR}" -depth -type d -empty -delete
+  rmdir "${KEPT_ROOT}" 2>/dev/null || true
+  [[ "${returned}" -eq 0 ]] || ok "kept the files you added to ${APP_DIR} (${returned})"
+  [[ ! -d "${KEPT_DIR}" ]] || warn "arc files you had changed are in ${KEPT_DIR}"
+}
+
 SKILL_INSTALLED=""
 
 # install_skill DEST_DIR LABEL
@@ -962,6 +1089,13 @@ SCRIPT_DIR=""
 if [[ -n "${BASH_SOURCE[0]:-}" ]]; then
   SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)" || SCRIPT_DIR=""
 fi
+# The installed app carries a copy of this script. It can't install from the
+# folder it is about to replace, so run from there it downloads like the rest.
+if [[ -n "${SCRIPT_DIR}" && -d "${APP_DIR}" ]]; then
+  case "$(cd "${SCRIPT_DIR}" && pwd -P)/" in
+    "$(cd "${APP_DIR}" && pwd -P)/"*) SCRIPT_DIR="" ;;
+  esac
+fi
 WORK_DIR="$(mktemp -d)"
 cleanup() {
   rm -rf "${WORK_DIR}"
@@ -985,9 +1119,29 @@ fi
 
 section "Installing runtime"
 mkdir -p "${ARC_HOME}" "${BIN_DIR}"
-rm -rf "${APP_DIR}"
-cp -R "${SOURCE_DIR}" "${APP_DIR}"
+rescue_backups "${APP_DIR}" \
+  || stop_before_removing "Could not move your backups from ${APP_DIR}/backups to ${BACKUPS_DIR}."
+if ! keep_personal_files "${APP_DIR}"; then
+  return_personal_files || true
+  stop_before_removing "Could not move the files you added to ${APP_DIR} out of the way."
+fi
+if [[ -e "${APP_DIR}" || -L "${APP_DIR}" ]]; then
+  # Aside first: an arc still running could save a backup while this is going on.
+  OLD_APP="$(free_name "${ARC_HOME}/app-replaced")"
+  if ! mv "${APP_DIR}" "${OLD_APP}"; then
+    return_personal_files || true
+    stop_before_removing "Could not replace ${APP_DIR}."
+  fi
+  rescue_backups "${OLD_APP}" \
+    || { fail "Could not move the backups in ${OLD_APP}/backups to ${BACKUPS_DIR}. They are still there."; exit 1; }
+  rm -rf "${OLD_APP}"
+fi
+mkdir -p "${APP_DIR}"
+cp -R "${SOURCE_DIR}/." "${APP_DIR}/"
+(cd "${SOURCE_DIR}" && find . ! -type d | sed 's|^\./||') > "${APP_DIR}/${SHIPPED_LIST}"
 ok "copied runtime to ${APP_DIR}"
+return_personal_files \
+  || { fail "Could not put the files you added back in ${APP_DIR}. They are in ${KEPT_DIR}."; exit 1; }
 
 cd "${APP_DIR}"
 info "running npm install --omit=dev (this may take a moment)"
@@ -1096,6 +1250,7 @@ banner_done
 printf "\n"
 printf "  %sCLI%s       %s\n" "${DIM}" "${RESET}" "${BIN_DIR}/arc"
 printf "  %sConfig%s    %s\n" "${DIM}" "${RESET}" "${ARC_HOME}/config.json"
+printf "  %sBackups%s   %s\n" "${DIM}" "${RESET}" "${BACKUPS_DIR}"
 printf "  %sSkill%s     %s\n" "${DIM}" "${RESET}" "${HOME}/.config/arc/SKILL.md"
 printf "  %sMCP%s       %s\n" "${DIM}" "${RESET}" "${CLAUDE_CONFIG_PATH}"
 printf "\n"
