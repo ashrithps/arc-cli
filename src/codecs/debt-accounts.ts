@@ -1,6 +1,7 @@
-// Ported from the arc app (budgetarc 1.0.49): utils/debtAccounts.ts,
+// Ported from the arc app (budgetarc aaf737fe2, for 1.0.76): utils/debtAccounts.ts,
 // utils/debtPaySource.ts, utils/accountTypeLabel.ts (accountTypeKey) and the
 // type guess in utils/accountMatch.ts (inferAccountType). Keep in step.
+// Which names are cards is its own copy: kept-names.ts.
 /**
  * Which accounts are debt (docs/specs/debt-cycle.md §1.1). A tag says so
  * whatever the balance; an untagged account owing money is a card or a loan
@@ -15,6 +16,7 @@
  * IOUs name and the investment types catch them without it.
  */
 import type { DebtKind, DebtTag } from './debt-tag.js';
+import { kindByName } from './kept-names.js';
 
 // ── accountTypeKey (utils/accountTypeLabel.ts) ──────────────────────────────
 
@@ -22,6 +24,11 @@ export type AccountTypeKey =
   | 'checking' | 'savings' | 'credit' | 'investment' | 'mortgage' | 'other' | 'stockCrypto';
 
 const STORED: Record<string, AccountTypeKey> = {
+  // Said by the person on the phone (app utils/accountKinds.ts), so the name is not asked.
+  everyday: 'checking',
+  // A cash wallet is chosen as one, too: "Venmo" says nothing by its name.
+  cash: 'checking',
+  invested: 'investment',
   savings: 'savings',
   credit: 'credit',
   creditcard: 'credit',
@@ -49,17 +56,26 @@ function normalizeName(name: string | null | undefined): string {
   return s.replace(/[^\p{L}\p{N}]+/gu, ' ').trim().replace(/\s+/g, ' ');
 }
 
-const CREDIT_WORDS = /\b(credit|amex|platinum|sapphire|freedom|venture|quicksilver|savor|reserve|rewards|cashback|signature|infinite|world elite)\b/i;
 const DEBIT_WORDS = /\b(debit|checking|chequing|current)\b/i;
 const SAVINGS_WORDS = /\b(savings?|saver|isa)\b/i;
 
-/** inferAccountType(name, 'inbox'): the name decides when it can. */
+/**
+ * inferAccountType(name, 'inbox'): the name decides when it can. A card only
+ * by a name that can hardly be anything else (kept-names.ts): never "credit"
+ * alone, which is also a bank ("Crédit Agricole", "Navy Federal Credit Union").
+ */
 function inferAccountType(name: string): 'credit' | 'checking' | 'savings' | 'other' {
   const folded = normalizeName(name);
   if (SAVINGS_WORDS.test(folded)) return 'savings';
   if (DEBIT_WORDS.test(folded)) return 'checking';
-  if (CREDIT_WORDS.test(folded)) return 'credit';
+  if (kindByName(name) === 'card') return 'credit';
   return 'other';
+}
+
+/** The type somebody chose; null for the default, which says nothing, and for "other". */
+export function chosenAccountType(type: string | null | undefined): AccountTypeKey | null {
+  const stored = STORED[(type ?? '').toLowerCase()];
+  return stored && stored !== 'other' ? stored : null;
 }
 
 export function accountTypeKey(account: { type?: string | null; name?: string | null }): AccountTypeKey {
@@ -96,13 +112,27 @@ export function isNeverDebt(account: Pick<DebtClassifiable, 'id' | 'name' | 'typ
   return type === 'investment' || type === 'stockCrypto';
 }
 
+/**
+ * What kind of account it is where a debt tag is known: the tag decides before
+ * the type and the name, as in debts. An investment or Splits' IOUs keep their own.
+ */
+export function accountKindWithTag(
+  account: Pick<DebtClassifiable, 'id' | 'name' | 'type'>,
+  tagged: DebtKind | null | undefined,
+  notDebt?: ReadonlySet<string>,
+): AccountTypeKey {
+  if (!tagged || isNeverDebt(account, notDebt)) return accountTypeKey(account);
+  return tagged === 'card' ? 'credit' : 'mortgage';
+}
+
 export function debtClassOf(account: DebtClassifiable, tag: DebtTag | null | undefined, notDebt?: ReadonlySet<string>): DebtClass {
   if (account.closed || isNeverDebt(account, notDebt)) return null;
   if (tag) return { kind: tag.kind };
   if (!(account.balance < 0)) return null;
   const type = accountTypeKey(account);
   if (type === 'credit') return { kind: 'card' };
-  if (type === 'mortgage' || account.offbudget) return { kind: 'loan' };
+  // Outside the budget and owing is a loan, unless somebody said it is an everyday account.
+  if (type === 'mortgage' || (account.offbudget && chosenAccountType(account.type) !== 'checking')) return { kind: 'loan' };
   return { kind: 'overdrawn' };
 }
 

@@ -90,6 +90,10 @@ export function createHttpAgentApi(options: HttpAgentApiOptions): AgentApi {
   const fetchImpl = options.fetchImpl ?? fetch;
   const timeoutMs = options.timeoutMs ?? API_TIMEOUT_MS;
 
+  /** fetch quotes a header value it refuses, and ours is the credential. */
+  const withoutCredential = (message: string) =>
+    options.credential ? message.replaceAll(options.credential, '…') : message;
+
   async function call<T>(method: string, route: string, body?: unknown, authed = true): Promise<{ status: number; data: T }> {
     const headers: Record<string, string> = { accept: 'application/json' };
     if (body !== undefined) headers['content-type'] = 'application/json';
@@ -109,7 +113,7 @@ export function createHttpAgentApi(options: HttpAgentApiOptions): AgentApi {
         signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (error) {
-      throw new AgentUnreachableError(`arc could not reach arcreactor (${error instanceof Error ? error.message : String(error)})`);
+      throw new AgentUnreachableError(`arc could not reach arcreactor (${withoutCredential(error instanceof Error ? error.message : String(error))})`);
     }
     if (UNREACHABLE_STATUSES.has(res.status)) {
       throw new AgentUnreachableError(`arcreactor is unavailable (HTTP ${res.status})`);

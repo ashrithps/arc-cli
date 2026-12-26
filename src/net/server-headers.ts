@@ -77,7 +77,13 @@ export function installServerHeaderFetch(): void {
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
     for (const { name, value } of target.headers) {
       // The caller's own header wins: Actual's token header, a content-type.
-      if (!headers.has(name)) headers.set(name, value);
+      if (headers.has(name)) continue;
+      try {
+        headers.set(name, value);
+      } catch {
+        // fetch's own message quotes the value.
+        throw new Error(`The custom header ${name} has a value that can't be sent.`);
+      }
     }
     return original(input, { ...init, headers });
   } as typeof fetch;

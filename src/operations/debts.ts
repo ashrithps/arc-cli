@@ -73,6 +73,7 @@ import {
 import { debtFreeOf, firstDueOf, planDebtOf } from '../codecs/debt-plan.js';
 import { bookToCard } from '../codecs/debt-money.js';
 import { debtMomentsReached } from '../codecs/debt-milestones.js';
+import { readTypedAccounts } from './account-kinds.js';
 import { accountNoteId, mutateNote, readAllNotes, type NoteRow } from './notes.js';
 import { validateId } from '../utils/validation.js';
 
@@ -148,7 +149,7 @@ async function budgetCurrency(client: ActualClient): Promise<string | null> {
 async function readBudget(client: ActualClient): Promise<BudgetRead> {
   client.ensureConnected();
   const [accounts, notes, rules, payees, groups, currency] = await Promise.all([
-    client.api.getAccounts() as Promise<any[]>,
+    readTypedAccounts(client),
     readAllNotes(client),
     (client.api.getRules() as Promise<any[]>).catch(() => [] as any[]),
     client.api.getPayees() as Promise<any[]>,
@@ -166,7 +167,7 @@ async function readBudget(client: ActualClient): Promise<BudgetRead> {
     }
   }
   return {
-    accounts: accounts.map((a) => ({ id: a.id, name: a.name, type: a.type ?? null, offbudget: !!a.offbudget, closed: !!a.closed })),
+    accounts,
     notes,
     noteById: new Map(notes.map((n) => [n.id, n.note])),
     ctx: { rules: currencyRulesFrom(rules ?? []), budget: currency, region: localRegion() },
@@ -376,7 +377,7 @@ export interface DebtList {
 
 const STATE_ORDER: Record<string, number> = { overdue: 0, unpaid: 1, part_paid: 2, autopay: 3, paid: 4, nothing_due: 5 };
 
-/** Every debt: tagged accounts, and cards/loans arc finds by type or place. Most urgent first. */
+/** Every debt: tagged accounts, and cards/loans arc finds by type, name or place. Most urgent first. */
 export async function listDebts(client: ActualClient, now: Date = new Date()): Promise<DebtList> {
   const budget = await readBudget(client);
   const { debts, overdrawn } = await classifyAll(client, budget, now);

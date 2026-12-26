@@ -212,6 +212,8 @@ export interface PairClaimBody {
    * field ignores it, and the old connection stays listed until removed.
    */
   replaces?: string;
+  /** b64url HMAC-SHA256, from a CLI started with --secret (agent-pairing-v2.md). */
+  proof?: string;
 }
 export interface PairClaimResponse { connectionId: string; fingerprint: string; words: string[] }
 export interface PairTokenBody { connectionId: string; credential: string /* b64url raw */ }

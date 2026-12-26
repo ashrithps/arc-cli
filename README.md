@@ -52,14 +52,14 @@ Pairing needs an arc app that shows **Connect a machine** under **Settings → A
 In the app, open **Settings → AI agents → Connect a machine**, choose how much agents may do, and copy the command it shows:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ashrithps/arc-cli/main/install.sh | bash -s -- --pair <token> --agent claude-code
+curl -fsSL https://raw.githubusercontent.com/ashrithps/arc-cli/main/install.sh | bash -s -- --pair <token> --agent claude-code --secret <secret>
 ```
 
-Already installed? Run `arc auth pair <token> [--agent <key>] [--label <name>]` with the token from the app.
+Already installed? Run `arc auth pair <token> [--agent <key>] [--label <name>] [--secret <secret>]` with the token and secret from the app.
 
 Lost this computer's key (a new login keychain, a restore)? Pair again the same way, with no unpair step: arc replaces the old pairing, and the old connection is revoked when you approve with Face ID. If the keychain is only locked (over SSH, under cron), arc says so instead: unlock it, or run arc from a normal terminal window.
 
-The installer prints four words. Check that they match the ones on your phone, then approve with Face ID. Your budget's credentials arrive sealed to this machine's key and go straight into the macOS Keychain (or the Linux Secret Service), never into a file. If this machine was installed with a payload, pairing moves its existing secrets out of `config.json` into the Keychain. From then on:
+Copy the whole command, then approve with Face ID on your phone. The secret in it is how your phone and this computer recognise each other: it is never sent to arc's servers, printed or saved. If your app shows a command without `--secret`, the installer prints four words instead; check that they match the ones on your phone before you approve. Your budget's credentials arrive sealed to this machine's key and go straight into the macOS Keychain (or the Linux Secret Service), never into a file. If this machine was installed with a payload, pairing moves its existing secrets out of `config.json` into the Keychain. From then on:
 
 - **Agents ask before they change anything.** Under the default **Standard** preset, reads run and every change waits for your approval on your phone. You can set each agent to **Full**, **Standard** or **Private**, override any group or operation with Allow, Ask or Deny, and approve once, for 15 or 60 minutes, or always.
 - **Approve from wherever you are.** A push with Approve and Deny, a review sheet in the app, or the terminal.
@@ -71,7 +71,7 @@ The installer prints four words. Check that they match the ones on your phone, t
 
 | Command | What it does |
 |---|---|
-| `arc auth pair <token>` | Pair this machine. `--agent <key>` names the agent, `--label` names the machine. |
+| `arc auth pair <token>` | Pair this machine. `--agent <key>` names the agent, `--label` names the machine, `--secret` is the one from the app's command. |
 | `arc auth status` | Show whether this machine is paired, with which fingerprint, and whether its key can be read. |
 | `arc agents whoami [--agent <key>]` | What the current agent may do: runs, asks, or refused, per group and risk, plus any active time-limited approvals. |
 | `arc agents list` | The agents that have used arc on this machine, with how often they were asked or refused. |
@@ -201,7 +201,7 @@ above; running it again is always safe.
 ## Security Notes
 
 - macOS-first installer (Linux works for the CLI; the Claude Desktop merge step is a no-op elsewhere).
-- `--pair` install commands carry only a short-lived pairing token; credentials arrive sealed to this machine after you approve it with Face ID.
+- `--pair` install commands carry only a pairing token, which works once and for ten minutes, and a secret for that one pairing that never reaches arc's servers; credentials arrive sealed to this machine after you approve it with Face ID.
 - Payload install commands (`--payload`) embed credentials. Only run them on trusted machines.
 - Custom reverse-proxy headers are treated like passwords, and are only ever sent to the configured Actual server's origin.
 - On a paired machine the Actual password and per-budget encryption passwords live in the macOS Keychain or the Linux Secret Service, not in `config.json`; pairing moves them there. Unpaired installs keep them where they always were, so updating changes nothing until you pair. With no Secret Service (a headless Linux server), they stay in `config.json` and arc says so once.
@@ -232,10 +232,10 @@ Manage on- and off-budget accounts and balances.
   arc accounts balance --account 'HDFC Checking'
   ```
 
-- **`arc accounts create`** — Create a new account, optionally off-budget and with a starting balance. _Approval: asks._
+- **`arc accounts create`** — Create a new account, optionally off-budget and with a starting balance. A `warning` in the result means the account was created but its type was not stored: set the type with accounts update, never create the account again. _Approval: asks._
 
   ```bash
-  arc accounts create --name 'Brokerage' --type investment --offbudget true
+  arc accounts create --name 'Brokerage' --type invested --offbudget true
   ```
 
 - **`arc accounts update`** — Update an account's name, type, or on/off-budget flag. _Approval: asks._
@@ -712,13 +712,13 @@ Read-only reports and ad-hoc Actual queries.
 
 Track investment holdings and trade activity (read-only). Investment data lives in account notes (`#investment:` / `#hold:v1:`) and `#act:`-tagged transactions.
 
-- **`arc portfolio list`** — List holdings across all detailed investment accounts (symbol, asset class, quantity, price, value, unrealized P/L %). _Approval: runs._
+- **`arc portfolio list`** — List holdings across all detailed investment accounts (symbol, asset class, quantity, price, value, unrealized P/L %). Holdings changed on two phones at once are read merged, as arc shows them; where arc can't tell the shares the row has `needsCheck: true` and the list's own shares, to be checked in arc. `portfolio accounts` names every symbol to check, also one the list no longer has. _Approval: runs._
 
   ```bash
   arc portfolio list
   ```
 
-- **`arc portfolio holding`** — Detail for one holding — quantity, price, average cost, market value, unrealized P/L, allocation %, plus its trade ledger. _Approval: runs._
+- **`arc portfolio holding`** — Detail for one holding — quantity, price, average cost, market value, unrealized P/L, allocation %, plus its trade ledger. `needsCheck: true` means two phones changed it and the shares have to be checked in arc. _Approval: runs._
 
   ```bash
   arc portfolio holding --symbol AAPL
@@ -730,13 +730,13 @@ Track investment holdings and trade activity (read-only). Investment data lives 
   arc portfolio trades --symbol AAPL
   ```
 
-- **`arc portfolio summary`** — Portfolio totals — total market value, total unrealized P/L, and allocation by account and by asset class. _Approval: runs._
+- **`arc portfolio summary`** — Portfolio totals — total market value, total unrealized P/L, and allocation by account and by asset class. `needsCheck` lists accounts whose shares have to be checked in arc because two phones changed them; their totals aren't certain. _Approval: runs._
 
   ```bash
   arc portfolio summary
   ```
 
-- **`arc portfolio accounts`** — List investment accounts with their kind (stock/crypto), tracking mode (simple/detailed), data source, and value. _Approval: runs._
+- **`arc portfolio accounts`** — List investment accounts with their kind (stock/crypto), tracking mode (simple/detailed), data source, and value. `needsCheck: true` with `checkSymbols` marks holdings two phones changed whose shares have to be checked in arc. _Approval: runs._
 
   ```bash
   arc portfolio accounts
@@ -822,7 +822,7 @@ Savings goals. A goal is an ordinary account whose note carries a `#goal:` tag, 
 
 Credit cards, loans and BNPL plans as the arc app (1.0.49+) follows them: each a cycle with a due date, amount due, minimum and state (paid / part paid / unpaid / overdue), plus payoff maths and the "Pay here first" plan. A debt's details live in its account note as one `#debt|` line, and statement figures in an `arc-debt-cycles:<account>` note, so what you set or record here shows on the phone and vice versa. Cards in another currency are judged in their own currency.
 
-- **`arc debts list`** — List every debt — credit cards, loans and BNPL plans, tagged or found by account type — with this cycle's state as the arc app judges it: due date, amount due (statement or derived), minimum, paid, left, overdue days, limit and utilisation, rate, autopay and the on-time streak. Also returns overdrawn accounts (kept out of debt totals) and totals: owed, interest and fees this month/year, paydown pace and the debt-free month. Most urgent first. _Approval: runs._
+- **`arc debts list`** — List every debt — credit cards, loans and BNPL plans, tagged, or found by the type chosen in arc or by a name that can only be a card's — with this cycle's state as the arc app judges it: due date, amount due (statement or derived), minimum, paid, left, overdue days, limit and utilisation, rate, autopay and the on-time streak. Also returns overdrawn accounts (kept out of debt totals) and totals: owed, interest and fees this month/year, paydown pace and the debt-free month. Most urgent first. _Approval: runs._
 
   ```bash
   arc debts list

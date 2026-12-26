@@ -41,6 +41,7 @@ import {
   INSTALLER_URL,
 } from './version.js';
 import { startMcpServer, startHttpMcpServer } from './mcp/server.js';
+import { withoutUserInfo } from './utils/private-json.js';
 import * as ui from './ui/views.js';
 import { isPaired } from './agent-controls/connection.js';
 import { migrateSecretsToKeychain, keychainApiKey, keychainEncryptionPassword } from './agent-controls/credentials.js';
@@ -207,8 +208,9 @@ async function handleAccounts(client: ActualClient, writer: SafeWriter, sub: str
       const offbudget = getFlag(flags, 'offbudget') === 'true';
       const balance = getFlag(flags, 'balance');
       const initialBalance = balance ? amountToCents(parseFloat(balance)) : 0;
-      const id = await accounts.createAccount(client, writer, name, type, offbudget, initialBalance);
+      const { id, warning } = await accounts.createAccount(client, writer, name, type, offbudget, initialBalance);
       console.log(`Created account: ${name} (${id})`);
+      if (warning) console.error(`Warning: ${warning}`);
       break;
     }
     case 'update': {
@@ -1067,8 +1069,8 @@ function handleConfigCommand(sub: string, flags: Record<string, string>) {
     case 'show': {
       const config = getInstalledConfig();
       const redacted = {
-        apiUrl: config.apiUrl,
-        displayUrl: config.displayUrl,
+        apiUrl: withoutUserInfo(config.apiUrl),
+        displayUrl: withoutUserInfo(config.displayUrl),
         defaultSyncId: config.defaultSyncId,
         defaultBudgetName: config.defaultBudgetName,
         secretsIn: config.secretsIn ?? 'config',
@@ -1619,6 +1621,7 @@ async function handlePortfolio(client: ActualClient, sub: string, flags: Record<
       const holdings = await portfolio.listHoldings(client, accountId);
       if (isJson(flags)) return printJson(holdings);
       ui.printHoldings(holdings, accountName);
+      ui.printHoldingsToCheck(await portfolio.holdingsToCheck(client, accountId), portfolio.NEEDS_CHECK);
       break;
     }
     case 'holding': {
@@ -1631,7 +1634,14 @@ async function handlePortfolio(client: ActualClient, sub: string, flags: Record<
         console.log(`No holding found for symbol "${symbol}"${accountName ? ` in ${accountName}` : ''}.`);
         break;
       }
+      if (!detail.holding) {
+        ui.printHoldingsToCheck(detail.accounts, detail.message);
+        break;
+      }
       ui.printHoldingDetail(detail);
+      if (detail.holding.needsCheck) {
+        ui.printHoldingsToCheck([{ account: detail.holding.account, symbols: [detail.holding.symbol] }], portfolio.NEEDS_CHECK);
+      }
       break;
     }
     case 'trades': {
@@ -1652,12 +1662,14 @@ async function handlePortfolio(client: ActualClient, sub: string, flags: Record<
       const summary = await portfolio.getSummary(client);
       if (isJson(flags)) return printJson(summary);
       ui.printPortfolioSummary(summary);
+      ui.printHoldingsToCheck(summary.needsCheck ?? [], portfolio.NEEDS_CHECK);
       break;
     }
     case 'accounts': {
       const accts = await portfolio.getPortfolioAccounts(client);
       if (isJson(flags)) return printJson(accts);
       ui.printPortfolioAccounts(accts);
+      ui.printHoldingsToCheck(accts.filter(a => a.needsCheck).map(a => ({ account: a.name, symbols: a.checkSymbols ?? [] })), portfolio.NEEDS_CHECK);
       break;
     }
     case 'realized': {
@@ -2068,10 +2080,11 @@ export async function main(
         const portFlag = getFlag(flags, 'port') || getFlag(flags, 'http-port');
         const port = portFlag ? Number.parseInt(portFlag, 10) : undefined;
         const host = getFlag(flags, 'host') || getFlag(flags, 'http-host');
-        const token = getFlag(flags, 'token') || getFlag(flags, 'http-token') || process.env.ARC_MCP_HTTP_TOKEN;
+        const tokenFlag = getFlag(flags, 'token') || getFlag(flags, 'http-token');
+        const token = tokenFlag || process.env.ARC_MCP_HTTP_TOKEN;
         const path = getFlag(flags, 'path') || getFlag(flags, 'http-path');
         const agent = getFlag(flags, 'agent');
-        const handle = await startHttpMcpServer({ port, host, token, path, agent });
+        const handle = await startHttpMcpServer({ port, host, token, hideToken: !tokenFlag && !!token, path, agent });
         // Hold the process open until SIGINT/SIGTERM.
         const stop = async (signal: NodeJS.Signals) => {
           console.error(`\nReceived ${signal}, shutting down arc mcp http…`);

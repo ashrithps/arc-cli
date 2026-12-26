@@ -3,6 +3,7 @@ import { AmbiguousRefError, pickOne } from '../utils/resolve-ref.js';
 import type { SafeWriter } from '../safe-writer.js';
 import type { Account } from '../types.js';
 import { validateId, validateName } from '../utils/validation.js';
+import { readTypedAccounts } from './account-kinds.js';
 import { getAccountFxMap } from './fx.js';
 
 /**
@@ -70,6 +71,25 @@ export async function getAccountBalance(client: ActualClient, accountId: string)
   return computeAccountBalance(client, account.id);
 }
 
+export interface CreatedAccount {
+  id: string;
+  /** The account was made but its type wasn't stored: what to tell the person. */
+  warning?: string;
+}
+
+const inShell = (word: string) => (/^[\w-]+$/.test(word) ? word : `'${word.replace(/'/g, `'\\''`)}'`);
+const howToSetType = (id: string, type: string) =>
+  `Set it with \`arc accounts update --id ${id} --type ${inShell(type)}\` (over MCP: arc_accounts_update).`;
+
+/**
+ * Makes an account and stores its type. Actual's createAccount drops the type,
+ * so it is written straight after, in the same write.
+ *
+ * A type that couldn't be stored is a warning, not an error: the account is
+ * there, and whoever saw an error would run the command again and get two. For
+ * the same reason a run with a type refuses a name that such an unfinished run
+ * may have left behind.
+ */
 export async function createAccount(
   client: ActualClient,
   writer: SafeWriter,
@@ -77,19 +97,48 @@ export async function createAccount(
   type?: string,
   offbudget?: boolean,
   initialBalance?: number
-): Promise<string> {
+): Promise<CreatedAccount> {
   validateName(name);
+  const wanted = type?.trim() || null;
 
-  const account: any = { name, type: type || 'checking' };
+  const account: any = { name };
   if (offbudget != null) account.offbudget = offbudget;
 
-  const result = await writer.write(
-    `Create account: ${name}`,
-    () => client.api.createAccount(account, initialBalance ?? 0)
-  );
+  let id: string | undefined;
+  let warning: string | undefined;
+  const result = await writer.write(`Create account: ${name}`, async () => {
+    // Inside the write, so after its sync: an earlier run may be on the server.
+    if (wanted) await refuseSecondRun(client, name, wanted);
+    id = (await client.api.createAccount(account, initialBalance ?? 0)) as string;
+    if (!wanted) return;
+    try {
+      await client.api.updateAccount(id, { type: wanted } as any);
+    } catch (error) {
+      const why = error instanceof Error ? error.message : String(error);
+      warning = `The account "${name}" was created (${id}), but its type was not stored: ${why}. ` +
+        `Don't create it again. ${howToSetType(id, wanted)}`;
+    }
+  });
 
-  if (!result.success) throw new Error(result.error);
-  return result.data;
+  if (!result.success) {
+    if (!id) throw new Error(result.error);
+    // Made here, then the sync failed.
+    throw new Error(
+      `The account "${name}" was created on this computer (${id}), but it may not have reached the server: ${result.error}. ` +
+        `Look for it with \`arc accounts list\` before creating it again.${warning ? ` Its type was not stored either. ${howToSetType(id, wanted!)}` : ''}`
+    );
+  }
+  return warning ? { id: id!, warning } : { id: id! };
+}
+
+async function refuseSecondRun(client: ActualClient, name: string, type: string): Promise<void> {
+  const same = (await readTypedAccounts(client)).find((a) =>
+    !a.closed && a.name.trim() === name.trim() && (!a.type || a.type.toLowerCase() === type.toLowerCase()));
+  if (!same) return;
+  throw new Error(
+    `There is already an account called "${name}" (${same.id})${same.type ? ` with the type ${same.type}` : ', and it has no type'}. Nothing was created. ` +
+      `${same.type ? '' : `${howToSetType(same.id, type)} `}For a second account, give it another name.`
+  );
 }
 
 export async function updateAccount(

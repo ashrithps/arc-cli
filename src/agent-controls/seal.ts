@@ -14,6 +14,7 @@
  */
 import { createCipheriv, createDecipheriv, createECDH, hkdfSync, randomBytes } from 'node:crypto';
 import { canonicalJson, fromBase64Url, toBase64Url } from './canonical.js';
+import { parsePrivateJson } from '../utils/private-json.js';
 
 export const SEAL_HKDF_INFO = 'arc-agent-seal-v1';
 const CURVE = 'prime256v1';
@@ -76,7 +77,7 @@ export function sealJson(
 }
 
 export function openJson<T = unknown>(recipientSecret: Uint8Array, context: string, wire: string): T {
-  const envelope = JSON.parse(Buffer.from(fromBase64Url(wire)).toString('utf8')) as {
+  const envelope = parsePrivateJson(Buffer.from(fromBase64Url(wire)).toString('utf8'), 'The sealed message') as {
     v: number; ek: string; iv: string; ct: string;
   };
   if (envelope.v !== 1) throw new Error(`Unsupported seal version ${envelope.v}`);
@@ -92,5 +93,5 @@ export function openJson<T = unknown>(recipientSecret: Uint8Array, context: stri
   const plain = Buffer.concat([decipher.update(box.subarray(0, box.length - 16)), decipher.final()]);
   key.fill(0);
   sharedX.fill(0);
-  return JSON.parse(plain.toString('utf8')) as T;
+  return parsePrivateJson(plain.toString('utf8'), 'The sealed message') as T;
 }

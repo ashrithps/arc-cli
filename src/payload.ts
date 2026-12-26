@@ -1,6 +1,7 @@
 import type { InstallPayload } from './types.js';
 import { assertAllowedHost } from './utils/arc-host.js';
 import { readServerHeaders } from './net/server-headers.js';
+import { parsePrivateJson } from './utils/private-json.js';
 
 function readString(value: unknown, field: keyof InstallPayload, required = false): string | undefined {
   if (value == null) {
@@ -18,7 +19,7 @@ function readString(value: unknown, field: keyof InstallPayload, required = fals
 }
 
 export function parseInstallPayload(raw: string | InstallPayload): InstallPayload {
-  const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  const parsed = typeof raw === 'string' ? parsePrivateJson(raw, 'The install payload') : raw;
 
   if (typeof parsed !== 'object' || parsed == null || Array.isArray(parsed)) {
     throw new Error('Invalid payload: root value must be an object');

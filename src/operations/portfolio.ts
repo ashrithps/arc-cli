@@ -14,6 +14,12 @@
  *      paired cash account (the `paired:` UUID from the `#investment:` line),
  *      so we read both and dedupe by transaction id.
  *
+ * A third kind of note, `portfolio-change-{accountId}-{id}` (arc 1.0.76), records
+ * one change by hand. When two phones changed an account's holdings while
+ * offline, its list can lack one phone's change: `readHoldings` adds it from the
+ * records, as the app does (codecs/holdings-changes.ts). Every reader of holdings
+ * goes through it, never through `parseHoldings` alone.
+ *
  * Everything here is READ-ONLY. Money values decoded from the holdings blob
  * and from transactions are integer CENTS (minor units), matching the rest of
  * arc — callers divide by 100 / reuse `formatCurrency` for display.
@@ -22,6 +28,8 @@
  * `#investment:` / `#hold:v1:` / `#act:` wire format), so all surfaces agree.
  */
 import type { ActualClient } from '../client.js';
+import { changeNotePrefix, changesInList, decodeChange, mergeHoldings, type HoldingsChange, type HoldingsChanges } from '../codecs/holdings-changes.js';
+import { fromCompact, toCompact, type CompactPosition as HoldLine } from '../codecs/holdings-position.js';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -45,8 +53,10 @@ export interface InvestmentMeta {
   asOf?: string;
   /** Whether the `act:1` (active) flag is set. */
   active: boolean;
-  /** The raw account note (for downstream holdings parsing). */
-  note: string;
+  /** What it holds, with what another phone changed; null without a readable `#hold:v1:` line. */
+  positions: Position[] | null;
+  /** Symbols changed on two phones where arc can't tell the shares. `positions` has the list's own. */
+  unsure: string[];
 }
 
 /** A decoded holding (all money fields are integer CENTS). */
@@ -101,7 +111,12 @@ export interface HoldingRow extends Position {
   unrealizedPnlPct?: number;
   accountId: string;
   account: string;
+  /** Changed on two phones and arc can't tell the shares: these are the list's own. Absent otherwise. */
+  needsCheck?: true;
 }
+
+/** What to say of holdings with `needsCheck`. */
+export const NEEDS_CHECK = 'Changed on two phones. Check the shares in arc.';
 
 // ── #investment: / #hold:v1: parsing ───────────────────────────────────────────
 //
@@ -113,7 +128,7 @@ const INVESTMENT_LINE = /#investment:/;
  * Parse the `#investment:` metadata out of an account note. Exported for unit
  * tests; production callers go through `getInvestmentAccounts`.
  */
-export function parseInvestmentLine(note: string): Omit<InvestmentMeta, 'accountId' | 'accountName' | 'note'> | null {
+export function parseInvestmentLine(note: string): Omit<InvestmentMeta, 'accountId' | 'accountName' | 'positions' | 'unsure'> | null {
   if (!INVESTMENT_LINE.test(note)) return null;
   const type = (note.match(/#investment:(stock|crypto)/)?.[1] as InvestmentType) ?? 'stock';
   const pairedAccountId = note.match(/\|paired:([a-f0-9-]+)/)?.[1];
@@ -169,11 +184,8 @@ function expandCompact(c: CompactPosition): Position {
   };
 }
 
-/**
- * Decode the `#hold:v1:<base64>` line of an account note into positions.
- * Returns null (never throws) when the line is absent or malformed.
- */
-export function parseHoldings(note: string): Position[] | null {
+/** The `#hold:v1:<base64>` line of an account note; null (never throws) when it is absent or malformed. */
+function decodeHoldLine(note: string): CompactPosition[] | null {
   if (!note) return null;
   const line = note
     .split('\n')
@@ -185,10 +197,41 @@ export function parseHoldings(note: string): Position[] | null {
     const json = Buffer.from(b64, 'base64').toString('utf8');
     const parsed = JSON.parse(json) as CompactPosition[];
     if (!Array.isArray(parsed)) return null;
-    return parsed.map(expandCompact);
+    return parsed;
   } catch {
     return null;
   }
+}
+
+/**
+ * The positions in an account note's own list. What another phone changed can
+ * be missing from it: production callers go through `readHoldings`.
+ */
+export function parseHoldings(note: string): Position[] | null {
+  try {
+    return decodeHoldLine(note)?.map(expandCompact) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * An account's holdings from its note and the records of its changes. Only a
+ * list kept by hand is merged: a broker's or an exchange's own is the truth.
+ */
+export function readHoldings(note: string, changes: HoldingsChanges): Pick<InvestmentMeta, 'positions' | 'unsure'> {
+  const positions = parseHoldings(note);
+  const line = parseInvestmentLine(note);
+  if (!positions || changes.size === 0 || line?.mode !== 'detailed' || line.active || (line.src ?? 'manual') !== 'manual') {
+    return { positions, unsure: [] };
+  }
+  const { positions: list, merged, unsure } = mergeHoldings({
+    positions: (decodeHoldLine(note) as unknown as HoldLine[]).map(fromCompact),
+    heads: changesInList(note),
+    priced: line.asOf !== undefined,
+    changes,
+  });
+  return { positions: merged ? list.map((p) => expandCompact(toCompact(p) as CompactPosition)) : positions, unsure };
 }
 
 // ── Account-note discovery (the `notes` AQL table) ──────────────────────────────
@@ -203,12 +246,26 @@ function noteIdToAccountId(id: string): string {
   return id.replace(/^account-/, '');
 }
 
-async function readNotes(client: ActualClient): Promise<NoteRow[]> {
+/** The account notes with an `#investment:` line, and the records of changes by hand of one account. */
+async function readNotes(client: ActualClient): Promise<{ accounts: NoteRow[]; changesOf: (accountId: string) => HoldingsChanges }> {
   const res: any = await client.api.aqlQuery(
     client.api.q('notes').select(['id', 'note']),
   );
   const rows: Array<{ id: string; note: string }> = res?.data ?? [];
-  return rows.filter(r => r && typeof r.note === 'string' && r.note.includes('#investment:'));
+  const notes = rows.filter(r => r && typeof r.note === 'string');
+  const records = notes.filter(r => r.id.startsWith('portfolio-change-'));
+  return {
+    accounts: notes.filter(r => r.note.includes('#investment:')),
+    changesOf: (accountId) => {
+      const prefix = changeNotePrefix(accountId);
+      const changes = new Map<string, HoldingsChange>();
+      for (const r of records) {
+        const change = r.id.startsWith(prefix) ? decodeChange(r.note) : null;
+        if (change) changes.set(r.id.slice(prefix.length), change);
+      }
+      return changes;
+    },
+  };
 }
 
 // ── Investment account discovery ────────────────────────────────────────────────
@@ -220,7 +277,7 @@ async function readNotes(client: ActualClient): Promise<NoteRow[]> {
  */
 export async function getInvestmentAccounts(client: ActualClient): Promise<InvestmentMeta[]> {
   client.ensureConnected();
-  const [noteRows, accounts] = await Promise.all([
+  const [notes, accounts] = await Promise.all([
     readNotes(client),
     client.api.getAccounts(),
   ]);
@@ -229,7 +286,7 @@ export async function getInvestmentAccounts(client: ActualClient): Promise<Inves
   );
 
   const metas: InvestmentMeta[] = [];
-  for (const row of noteRows) {
+  for (const row of notes.accounts) {
     const accountId = noteIdToAccountId(row.id);
     const parsed = parseInvestmentLine(row.note);
     if (!parsed) continue;
@@ -240,8 +297,8 @@ export async function getInvestmentAccounts(client: ActualClient): Promise<Inves
     metas.push({
       accountId,
       accountName,
-      note: row.note,
       ...parsed,
+      ...readHoldings(row.note, notes.changesOf(accountId)),
     });
   }
   return metas;
@@ -278,16 +335,38 @@ export async function listHoldings(
 
   const rows: HoldingRow[] = [];
   for (const meta of scoped) {
-    const positions = parseHoldings(meta.note);
-    if (!positions) continue;
-    for (const p of positions) {
+    for (const p of meta.positions ?? []) {
       const row = withPnlPct(p);
       row.accountId = meta.accountId;
       row.account = meta.accountName;
+      if (meta.unsure.length > 0 && meta.unsure.includes(p.symbol.toUpperCase())) row.needsCheck = true;
       rows.push(row);
     }
   }
   return rows;
+}
+
+/** An account with holdings changed on two phones where arc can't tell the shares. */
+export interface AccountToCheck {
+  accountId: string;
+  account: string;
+  /** Upper case. One the list no longer has can be among them. */
+  symbols: string[];
+}
+
+/** The accounts whose holdings wait for a look in arc (one account when `accountId` is given). */
+export async function holdingsToCheck(client: ActualClient, accountId?: string): Promise<AccountToCheck[]> {
+  return (await getInvestmentAccounts(client))
+    .filter(m => isDetailed(m) && m.unsure.length > 0 && (!accountId || m.accountId === accountId))
+    .map(m => ({ accountId: m.accountId, account: m.accountName, symbols: m.unsure }));
+}
+
+/** Asked for a holding no list has, but that arc is unsure about: not the same as not held. */
+export interface HoldingToCheck {
+  holding: null;
+  needsCheck: true;
+  message: string;
+  accounts: AccountToCheck[];
 }
 
 export interface HoldingDetail {
@@ -300,18 +379,22 @@ export interface HoldingDetail {
 /**
  * Detail for a single holding (matched by symbol, case-insensitive). Includes
  * allocation % within its account plus its trade ledger (same data as
- * `listTrades({ symbol })`). Returns null if no matching holding is found.
+ * `listTrades({ symbol })`). Returns null if no matching holding is found, or
+ * what to check when a list lacks it only because two phones disagreed.
  */
 export async function getHolding(
   client: ActualClient,
   symbol: string,
   accountId?: string,
-): Promise<HoldingDetail | null> {
+): Promise<HoldingDetail | HoldingToCheck | null> {
   client.ensureConnected();
   const holdings = await listHoldings(client, accountId);
   const needle = symbol.toLowerCase();
   const holding = holdings.find(h => h.symbol.toLowerCase() === needle);
-  if (!holding) return null;
+  if (!holding) {
+    const accounts = (await holdingsToCheck(client, accountId)).filter(a => a.symbols.includes(symbol.toUpperCase()));
+    return accounts.length > 0 ? { holding: null, needsCheck: true, message: NEEDS_CHECK, accounts } : null;
+  }
 
   // Allocation within the holding's own account.
   const sameAccount = holdings.filter(h => h.accountId === holding.accountId);
@@ -459,6 +542,8 @@ export interface PortfolioSummary {
   totalUnrealizedPnl: number;
   byAccount: AllocationSlice[];
   byAssetClass: AllocationSlice[];
+  /** Accounts whose holdings wait for a look in arc; their own lists are what is summed. Absent when there are none. */
+  needsCheck?: AccountToCheck[];
 }
 
 function allocate(
@@ -484,12 +569,14 @@ export async function getSummary(client: ActualClient): Promise<PortfolioSummary
   client.ensureConnected();
   const holdings = await listHoldings(client);
   const totalMarketValue = holdings.reduce((s, h) => s + (h.marketValue || 0), 0);
+  const needsCheck = await holdingsToCheck(client);
   const totalUnrealizedPnl = holdings.reduce((s, h) => s + (h.unrealizedPnl || 0), 0);
   return {
     totalMarketValue,
     totalUnrealizedPnl,
     byAccount: allocate(holdings, h => h.account, totalMarketValue),
     byAssetClass: allocate(holdings, h => h.assetClass, totalMarketValue),
+    ...(needsCheck.length > 0 ? { needsCheck } : {}),
   };
 }
 
@@ -504,6 +591,9 @@ export interface PortfolioAccount {
   src: string;
   /** Total market value (cents). For detailed accounts only; 0 otherwise. */
   value: number;
+  /** Two phones changed these holdings and arc can't tell the shares; `value` is the list's own. Absent otherwise. */
+  needsCheck?: true;
+  checkSymbols?: string[];
 }
 
 /**
@@ -516,11 +606,7 @@ export async function getPortfolioAccounts(client: ActualClient): Promise<Portfo
   const metas = await getInvestmentAccounts(client);
   const rows: PortfolioAccount[] = [];
   for (const meta of metas) {
-    let value = 0;
-    if (isDetailed(meta)) {
-      const positions = parseHoldings(meta.note);
-      if (positions) value = positions.reduce((s, p) => s + (p.marketValue || 0), 0);
-    }
+    const value = isDetailed(meta) ? (meta.positions ?? []).reduce((s, p) => s + (p.marketValue || 0), 0) : 0;
     rows.push({
       accountId: meta.accountId,
       name: meta.accountName,
@@ -528,6 +614,7 @@ export async function getPortfolioAccounts(client: ActualClient): Promise<Portfo
       mode: meta.mode,
       src: meta.src ?? 'manual',
       value,
+      ...(meta.unsure.length > 0 ? { needsCheck: true as const, checkSymbols: meta.unsure } : {}),
     });
   }
   return rows;

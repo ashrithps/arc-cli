@@ -19,6 +19,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getArcConfigPath, getArcHome } from '../runtime-paths.js';
 import { getKeychain, KeychainLockedError, readSecret } from './keychain.js';
+import { parsePrivateJson } from '../utils/private-json.js';
 
 export const SECRET_KEYS = {
   apiKey: 'api_key',
@@ -38,7 +39,7 @@ function readRaw(env: NodeJS.ProcessEnv): RawConfig | null {
   if (!fs.existsSync(file)) return null;
   const text = fs.readFileSync(file, 'utf8').trim();
   if (!text) return null;
-  const parsed = JSON.parse(text);
+  const parsed = parsePrivateJson(text, `The runtime config file at ${file}`);
   return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
 }
 

@@ -1,6 +1,7 @@
 import chalk from 'chalk';
 import { colors, sym, formatAmount, header, subheader, row, divider, badge, statusDot } from './theme.js';
 import { formatCurrency, printTable } from '../utils/format.js';
+import { withoutUserInfo } from '../utils/private-json.js';
 
 // ── Brand ─────────────────────────────────────────────────────
 
@@ -16,7 +17,7 @@ export function printBanner() {
 
 export function printConnection(config: { serverURL: string; budgetSyncId?: string; encrypted: boolean }, accounts: any[]) {
   console.log(header('Connection'));
-  console.log(row('Server', colors.secondary(config.serverURL)));
+  console.log(row('Server', colors.secondary(withoutUserInfo(config.serverURL))));
   console.log(row('Budget', config.budgetSyncId || colors.muted('auto-selected')));
   console.log(row('Encryption', config.encrypted ? colors.warning(sym.lock + ' enabled') : colors.muted(sym.unlock + ' disabled')));
   console.log(row('Status', colors.success(sym.check + ' Connected')));
@@ -84,7 +85,10 @@ function getAccountIcon(type: string): string {
     savings: colors.success(sym.bank),
     credit: colors.accent(sym.card),
     investment: colors.secondary(sym.chart),
-    mortgage: colors.warning('🏠'),
+    everyday: colors.primary(sym.bank),
+    invested: colors.secondary(sym.chart),
+    // A loan of any kind, not only a house.
+    mortgage: colors.warning(sym.dot),
     debt: colors.error(sym.card),
   };
   return icons[type] || colors.muted(sym.dot);
@@ -385,6 +389,13 @@ export function printHoldings(holdings: any[], accountName?: string) {
   })));
   const total = holdings.reduce((s: number, h: any) => s + (h.marketValue || 0), 0);
   console.log(`\nTotal market value: ${formatCurrency(total)}`);
+}
+
+/** Holdings two phones changed where arc can't tell the shares; prints nothing when there are none. */
+export function printHoldingsToCheck(accounts: Array<{ account: string; symbols: string[] }>, message: string) {
+  if (accounts.length === 0) return;
+  console.log(`\n${message}`);
+  for (const a of accounts) console.log(`  ${a.account}: ${a.symbols.join(', ')}`);
 }
 
 export function printHoldingDetail(detail: any) {

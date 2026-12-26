@@ -8,6 +8,7 @@ import { BackupManager } from './backup.js';
 import { SafeWriter } from './safe-writer.js';
 import { executeParsedCommand, type ParsedArgs } from './index.js';
 import { clearStatus, getSocketPath, writeStatus } from './session-manager.js';
+import { parsePrivateJson } from './utils/private-json.js';
 
 const socketPath = process.env.ARC_DAEMON_SOCKET || getSocketPath();
 
@@ -76,7 +77,7 @@ async function main() {
             conn.end(JSON.stringify({ ok: false, stdout: '', stderr: '', error: 'Empty daemon request.' }));
             return;
           }
-          const parsed = JSON.parse(body) as ParsedArgs;
+          const parsed = parsePrivateJson(body, 'The daemon request') as ParsedArgs;
           await executeParsedCommand(parsed, client, writer);
           conn.end(JSON.stringify({ ok: true, stdout: stdout.join('\n'), stderr: stderr.join('\n') }));
         } catch (error) {

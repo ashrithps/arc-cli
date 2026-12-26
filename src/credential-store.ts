@@ -9,6 +9,7 @@ import {
   SECRET_KEYS,
   secretsInKeychain,
 } from './agent-controls/credentials.js';
+import { parsePrivateJson } from './utils/private-json.js';
 
 type StoredRuntimeConfig = Partial<RuntimeConfig>;
 
@@ -19,7 +20,7 @@ function readStoredConfig(env: NodeJS.ProcessEnv = process.env): StoredRuntimeCo
   const raw = fs.readFileSync(filePath, 'utf8').trim();
   if (!raw) return {};
 
-  const parsed = JSON.parse(raw);
+  const parsed = parsePrivateJson(raw, `The runtime config file at ${filePath}`);
   if (typeof parsed !== 'object' || parsed == null || Array.isArray(parsed)) {
     throw new Error(`Invalid runtime config file at ${filePath}: root value must be a JSON object`);
   }

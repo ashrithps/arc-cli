@@ -434,10 +434,10 @@ arc accounts balance --account 'HDFC Checking'
 - mode: **write**
 - risk: **write** · approval under Standard: **asks**
 - mcp tool: `arc_accounts_create`
-- Create a new account, optionally off-budget and with a starting balance.
+- Create a new account, optionally off-budget and with a starting balance. A `warning` in the result means the account was created but its type was not stored: set the type with accounts update, never create the account again.
 
 ```bash
-arc accounts create --name 'Brokerage' --type investment --offbudget true
+arc accounts create --name 'Brokerage' --type invested --offbudget true
 arc accounts create --name 'Cash' --balance 200
 ```
 
@@ -1312,7 +1312,7 @@ Track investment holdings and trade activity (read-only). Investment data lives 
 - mode: **read**
 - risk: **read** · approval under Standard: **runs**
 - mcp tool: `arc_portfolio_list`
-- List holdings across all detailed investment accounts (symbol, asset class, quantity, price, value, unrealized P/L %).
+- List holdings across all detailed investment accounts (symbol, asset class, quantity, price, value, unrealized P/L %). Holdings changed on two phones at once are read merged, as arc shows them; where arc can't tell the shares the row has `needsCheck: true` and the list's own shares, to be checked in arc. `portfolio accounts` names every symbol to check, also one the list no longer has.
 
 ```bash
 arc portfolio list
@@ -1324,7 +1324,7 @@ arc portfolio list --account 'IBKR' --json
 - mode: **read**
 - risk: **read** · approval under Standard: **runs**
 - mcp tool: `arc_portfolio_holding`
-- Detail for one holding — quantity, price, average cost, market value, unrealized P/L, allocation %, plus its trade ledger.
+- Detail for one holding — quantity, price, average cost, market value, unrealized P/L, allocation %, plus its trade ledger. `needsCheck: true` means two phones changed it and the shares have to be checked in arc.
 
 ```bash
 arc portfolio holding --symbol AAPL
@@ -1348,7 +1348,7 @@ arc portfolio trades --kind dividend --start 2026-01-01 --json
 - mode: **read**
 - risk: **read** · approval under Standard: **runs**
 - mcp tool: `arc_portfolio_summary`
-- Portfolio totals — total market value, total unrealized P/L, and allocation by account and by asset class.
+- Portfolio totals — total market value, total unrealized P/L, and allocation by account and by asset class. `needsCheck` lists accounts whose shares have to be checked in arc because two phones changed them; their totals aren't certain.
 
 ```bash
 arc portfolio summary
@@ -1360,7 +1360,7 @@ arc portfolio summary --json
 - mode: **read**
 - risk: **read** · approval under Standard: **runs**
 - mcp tool: `arc_portfolio_accounts`
-- List investment accounts with their kind (stock/crypto), tracking mode (simple/detailed), data source, and value.
+- List investment accounts with their kind (stock/crypto), tracking mode (simple/detailed), data source, and value. `needsCheck: true` with `checkSymbols` marks holdings two phones changed whose shares have to be checked in arc.
 
 ```bash
 arc portfolio accounts
@@ -1520,7 +1520,7 @@ Credit cards, loans and BNPL plans as the arc app (1.0.49+) follows them: each a
 - mode: **read**
 - risk: **read** · approval under Standard: **runs**
 - mcp tool: `arc_debts_list`
-- List every debt — credit cards, loans and BNPL plans, tagged or found by account type — with this cycle's state as the arc app judges it: due date, amount due (statement or derived), minimum, paid, left, overdue days, limit and utilisation, rate, autopay and the on-time streak. Also returns overdrawn accounts (kept out of debt totals) and totals: owed, interest and fees this month/year, paydown pace and the debt-free month. Most urgent first.
+- List every debt — credit cards, loans and BNPL plans, tagged, or found by the type chosen in arc or by a name that can only be a card's — with this cycle's state as the arc app judges it: due date, amount due (statement or derived), minimum, paid, left, overdue days, limit and utilisation, rate, autopay and the on-time streak. Also returns overdrawn accounts (kept out of debt totals) and totals: owed, interest and fees this month/year, paydown pace and the debt-free month. Most urgent first.
 
 ```bash
 arc debts list

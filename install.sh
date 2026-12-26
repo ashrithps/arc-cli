@@ -12,7 +12,10 @@
 # Pair this machine with the arc app (Agent Controls — approvals on your phone;
 # needs an app with Settings → AI agents → Connect a machine):
 #   curl -fsSL https://raw.githubusercontent.com/ashrithps/arc-cli/main/install.sh | bash -s -- \
-#     --pair <token> --agent claude-code
+#     --pair <token> --agent claude-code --secret <secret>
+#
+# The secret is how the phone and this computer recognise each other. It is
+# handed to `arc auth pair` and never printed, sent or written to a file.
 #
 # Source of truth: arc-cli-source/public/install.sh
 # scripts/publish-public.sh copies this file verbatim into arc-cli/install.sh.
@@ -33,8 +36,17 @@ PAYLOAD=""
 PAIR_TOKEN=""
 PAIR_AGENT=""
 PAIR_LABEL=""
+PAIR_SECRET=""
 SKILLS_ONLY=0
 SKILL_FILE_OVERRIDE=""
+
+# Never repeats what it was given: a cut or split command can leave a piece of
+# the secret in any place.
+stop_incomplete() {
+  echo "That command isn't complete: a part of it was cut or changed. Nothing was installed or sent." >&2
+  echo "Copy the whole command from arc and run it again." >&2
+  exit 1
+}
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -54,6 +66,11 @@ while [[ $# -gt 0 ]]; do
       PAIR_LABEL="${2:-}"
       shift 2
       ;;
+    --secret)
+      PAIR_SECRET="${2:-}"
+      [[ "${PAIR_SECRET}" =~ ^[0123456789abcdef]{32}$ ]] || stop_incomplete
+      shift 2
+      ;;
     --skills-only)
       SKILLS_ONLY=1
       shift
@@ -62,12 +79,16 @@ while [[ $# -gt 0 ]]; do
       SKILL_FILE_OVERRIDE="${2:-}"
       shift 2
       ;;
+    --*)
+      echo "Unknown argument: ${1%%=*}" >&2
+      stop_incomplete
+      ;;
     *)
-      echo "Unknown argument: $1" >&2
-      exit 1
+      stop_incomplete
       ;;
   esac
 done
+[[ -z "${PAIR_SECRET}" || -n "${PAIR_TOKEN}" ]] || stop_incomplete
 
 # ─── Pretty output ──────────────────────────────────────────────────────────
 # Detect a terminal with colour support. Degrades to plain text when piped to
@@ -1218,16 +1239,20 @@ if [[ -n "${PAIR_TOKEN}" && -n "${PAYLOAD}" ]]; then
 fi
 
 if [[ -n "${PAIR_TOKEN}" ]]; then
-  # Interactive on purpose: the user compares the four words printed here
-  # with the ones on their phone, then approves with Face ID. The budget
-  # credentials arrive sealed to this machine's key; nothing secret is in
-  # this command line.
+  # Interactive on purpose: the user approves with Face ID on their phone, after
+  # comparing the four words printed here when the command has no --secret. The
+  # budget credentials arrive sealed to this machine's key. The secret is worth
+  # nothing once the token is used; it still goes nowhere but to arc.
   section "Pairing with the arc app"
   pair_args=(auth pair "${PAIR_TOKEN}")
   [[ -n "${PAIR_AGENT}" ]] && pair_args+=(--agent "${PAIR_AGENT}")
   [[ -n "${PAIR_LABEL}" ]] && pair_args+=(--label "${PAIR_LABEL}")
+  [[ -n "${PAIR_SECRET}" ]] && pair_args+=(--secret "${PAIR_SECRET}")
   if "${BIN_DIR}/arc" "${pair_args[@]}"; then
     ok "paired — agents now ask on your phone before changing anything"
+  elif [[ -n "${PAIR_SECRET}" ]]; then
+    fail "pairing did not finish. Run the whole command from arc again."
+    exit 1
   else
     fail "pairing did not finish. Start again from the arc app, or run: arc auth pair <token>"
     exit 1

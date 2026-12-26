@@ -38,7 +38,7 @@ import {
   type AgentConnectionState,
 } from './connection.js';
 import { migrateSecretsToKeychain, SECRET_KEYS, wipeActualSecrets } from './credentials.js';
-import { getKeychain } from './keychain.js';
+import { getKeychain, probeSecret } from './keychain.js';
 import { CREDENTIAL_MESSAGE, REPLACING_LINE, STATUS_LINE } from './credential-copy.js';
 import { FINGERPRINT_WORDS } from './fingerprint-words.js';
 import { inlineStatementFile } from '../operations/reconciliation.js';
@@ -54,6 +54,7 @@ import {
 } from './gate.js';
 import { journalLookup, readJournal, type JournalEntry } from './journal.js';
 import * as mac from './mac-approver.js';
+import { PairingProofError, takePairingSecret, type PairingProofs } from './pairing-proof.js';
 import { listPending, loadPending, type PendingCall } from './pending.js';
 import { describePermissions } from './permissions.js';
 import { cachedSelf, cacheSelf, readPolicyCache } from './policy-cache.js';
@@ -65,7 +66,7 @@ import {
   renderPending,
   renderWhoami,
 } from './render-timeline.js';
-import { generateKeyPair, openJson } from './seal.js';
+import { generateKeyPair, openJson, type P256KeyPair } from './seal.js';
 import type { PublicOperation } from '../public-surface/registry-types.js';
 import type { AuditHeadWire, AuditRowWire } from './wire.js';
 
@@ -219,18 +220,39 @@ function reportPending(pending: { requestId: string; expiresAt: number }, intera
 const PAIR_POLL_MS = 2_000;
 const PAIR_WAITING_LINE =
   'Not connected yet. Open arc on your phone, check the four words, and approve with Face ID. Waiting… (keep this window open)';
+const PAIR_WAITING_LINE_SECRET =
+  'Not connected yet. Open arc on your phone and approve with Face ID. Waiting… (keep this window open)';
 const PAIR_TIMEOUT_MS = 10 * 60 * 1000;
 
-export async function handleAuthPair(
-  positional: string[],
-  flags: Flags,
-  options: { env?: NodeJS.ProcessEnv; sleep?: (ms: number) => Promise<void>; fetchImpl?: typeof fetch; now?: () => number } = {}
-): Promise<void> {
+interface PairOptions {
+  env?: NodeJS.ProcessEnv;
+  sleep?: (ms: number) => Promise<void>;
+  fetchImpl?: typeof fetch;
+  now?: () => number;
+  /** Tests only: the shared example's key instead of a new one. */
+  keyPair?: P256KeyPair;
+}
+
+/**
+ * `arc auth pair <token>`. With `--secret` (pairing version 2) the two sides
+ * recognise each other by the secret in the command; without it a person
+ * compares four words.
+ */
+export async function handleAuthPair(positional: string[], flags: Flags, options: PairOptions = {}): Promise<void> {
+  const token = positional[0] || flags.token;
+  const proofs = takePairingSecret(flags, token ?? '');
+  try {
+    await pair(token, flags, proofs, options);
+  } finally {
+    proofs?.forget();
+  }
+}
+
+async function pair(token: string | undefined, flags: Flags, proofs: PairingProofs | null, options: PairOptions): Promise<void> {
   const env = options.env ?? process.env;
   const now = options.now ?? Date.now;
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>(r => setTimeout(r, ms)));
-  const token = positional[0] || flags.token;
-  if (!token || token === 'true') throw new Error('Usage: arc auth pair <token> [--agent <key>] [--label <name>]');
+  if (!token || token === 'true') throw new Error('Usage: arc auth pair <token> [--agent <key>] [--label <name>] [--secret <secret>]');
 
   // Already paired: refuse while its key works, stop on a locked keychain
   // (never replace on a lock), and replace it when the key is gone. Nothing is
@@ -249,7 +271,12 @@ export async function handleAuthPair(
   }
   const intended = parseIntendedClient(flags.agent);
   const baseUrl = agentsBaseUrl(env);
-  const keys = generateKeyPair();
+  // With a secret the keys are stored only after the phone's answer, so find
+  // out now, while the token is still good, if there is nowhere to store them.
+  if (proofs && probeSecret(SECRET_KEYS.agentCredential, env, agentSecretStore(env)).state === 'locked') {
+    throw new Error(CREDENTIAL_MESSAGE.locked);
+  }
+  const keys = options.keyPair ?? generateKeyPair();
   const credential = randomBytes(32);
   const publicKey = toBase64Url(keys.publicKey);
   const fingerprint = fingerprintOf(keys.publicKey);
@@ -267,7 +294,11 @@ export async function handleAuthPair(
     cliVersion: buildCatalog().cliVersion,
     intendedClient: intended?.key,
     ...(replaces ? { replaces } : {}),
+    ...(proofs ? { proof: proofs.claimProof(publicKey) } : {}),
   }).catch(error => { throw pairingError(error); });
+  if (proofs && (claim.fingerprint !== fingerprint || (claim.words?.length && String(claim.words) !== String(words)))) {
+    throw new PairingProofError('arc\'s server answered for a different computer');
+  }
   if (claim.fingerprint !== fingerprint) {
     throw new Error('arcreactor answered with a fingerprint for a different key. Not pairing.');
   }
@@ -291,29 +322,39 @@ export async function handleAuthPair(
     claimedAt: now(),
     ...(replaces ? { replaces } : {}),
   };
-  // The state goes first: a new key must never sit beside the old
-  // connection's id, where it would read as a working pairing.
-  saveConnectionState(state, env);
-  const store = agentSecretStore(env);
-  store.set(SECRET_KEYS.agentPrivateKey, toBase64Url(keys.secret));
-  store.set(SECRET_KEYS.agentCredential, toBase64Url(credential));
+  const storeConnection = () => {
+    // The state goes first: a new key must never sit beside the old
+    // connection's id, where it would read as a working pairing.
+    saveConnectionState(state, env);
+    const store = agentSecretStore(env);
+    store.set(SECRET_KEYS.agentPrivateKey, toBase64Url(keys.secret));
+    store.set(SECRET_KEYS.agentCredential, toBase64Url(credential));
+  };
+  // With a secret the keys stay in memory until the phone's box is checked.
+  if (!proofs) storeConnection();
 
   // A pairing that doesn't finish leaves the machine as it found it. A broken
   // pairing that was being replaced goes back to broken, which fails closed,
   // never to unpaired, which runs without asking.
+  let stored = !proofs;
   const abandon = () => {
+    if (!stored) return;
     if (!replaces || !existing) return wipeConnection(env);
     deleteAgentSecrets(env);
     saveConnectionState(existing, env);
   };
 
   console.log('');
-  console.log(`  ${chalk.bold('Check these words match the ones on your phone:')}`);
-  console.log('');
-  console.log(`      ${BRASS(words.join('  ·  '))}`);
-  console.log(`      ${chalk.dim(fingerprint)}`);
-  console.log('');
-  console.log(chalk.dim(`  ${PAIR_WAITING_LINE}`));
+  if (proofs) {
+    console.log(`  ${PAIR_WAITING_LINE_SECRET}`);
+  } else {
+    console.log(`  ${chalk.bold('Check these words match the ones on your phone:')}`);
+    console.log('');
+    console.log(`      ${BRASS(words.join('  ·  '))}`);
+    console.log(`      ${chalk.dim(fingerprint)}`);
+    console.log('');
+    console.log(chalk.dim(`  ${PAIR_WAITING_LINE}`));
+  }
 
   const deadline = now() + PAIR_TIMEOUT_MS;
   let result;
@@ -336,7 +377,22 @@ export async function handleAuthPair(
     await sleep(PAIR_POLL_MS);
   }
 
-  if (result.sealedBootstrap) {
+  // The person's seal key: out of the checked box when there is a secret, from
+  // the server's answer when there isn't.
+  let sealKey: { publicKey?: string; keyId?: string } = { publicKey: result.sealPublicKey, keyId: result.sealKeyId };
+  if (proofs) {
+    const box = proofs.open({ connectionId: claim.connectionId, keys, sealed: result.sealedBootstrap });
+    const payload = parseInstallPayload(box.payload as any);
+    sealKey = box.sealKey;
+    stored = true;
+    try {
+      storeConnection();
+      saveBootstrapPayload(payload, env);
+    } catch (error) {
+      abandon();
+      throw error;
+    }
+  } else if (result.sealedBootstrap) {
     const payload = openJson<Record<string, unknown>>(keys.secret, `bootstrap:${claim.connectionId}`, result.sealedBootstrap);
     saveBootstrapPayload(parseInstallPayload(payload as any), env);
   }
@@ -347,8 +403,8 @@ export async function handleAuthPair(
   const active = updateConnectionState({
     status: 'active',
     pairedAt: now(),
-    sealPublicKey: result.sealPublicKey,
-    sealKeyId: result.sealKeyId,
+    sealPublicKey: sealKey.publicKey,
+    sealKeyId: sealKey.keyId,
     replaces: undefined,
   }, env)!;
 

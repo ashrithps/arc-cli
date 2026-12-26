@@ -7,12 +7,13 @@
  * device restore. The arc app and this CLI therefore write the *same* notes
  * on the *same* budget:
  *
- *   account-{accountId}                    #goal: · #debt| · #investment: · #hold:v1:
+ *   account-{accountId}                    #goal: · #debt| · #investment: · #hold:v1: · #changes:v1:
  *   {categoryId}                           #template  (bare id, no prefix)
  *   budget-{YYYY-MM}                       budget-ops log
  *   portfolio-trades-{accountId}           #trades:v1:
  *   portfolio-dividends-{accountId}        #divs:v1:
  *   portfolio-history-{accountId}-{YYYY-MM[-DD]} #pfhist:v1: (read-only here)
+ *   portfolio-change-{accountId}-{id}      #change:v1: (read-only here)
  *
  * `notes-save` replaces the **entire** note body. So every write here is
  * read-modify-write, and `mutateNote` performs its read *inside* the

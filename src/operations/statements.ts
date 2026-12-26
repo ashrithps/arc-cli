@@ -42,10 +42,11 @@ import { cycleFromRecord, missingStatement, projectedDates, type ProjectedDate }
 import { projectCycles, type ProjectedCycle } from '../codecs/statement-cycle-learning.js';
 import { feeLedger, isCardPayment, worthAskingBack, type AskBack, type FeeLedger, type FeeRow } from '../codecs/statement-fees.js';
 import { isUndoneEntry, planUndo, scaleSplit, transactionSig, undoPreview, type UndoPreview } from '../codecs/statement-undo.js';
-import { accountTypeKey } from '../codecs/debt-accounts.js';
+import { accountKindWithTag, nonDebtAccountIdsFrom } from '../codecs/debt-accounts.js';
 import { parseDebtNote } from '../codecs/debt-tag.js';
 import { addDays, localDay } from '../codecs/debt-cycle.js';
 import { getScheduleAmountCents } from '../codecs/schedule-amount.js';
+import { readTypedAccounts } from './account-kinds.js';
 import { accountNoteId, mutateNote, readAllNotes, readNote } from './notes.js';
 import { validateId } from '../utils/validation.js';
 
@@ -83,19 +84,21 @@ interface Row {
 interface Ctx {
   accounts: AccountRow[];
   noteById: Map<string, string>;
+  notDebt: Set<string>;
   payees: Map<string, { name: string; transferAcct: string | null }>;
 }
 
 async function readCtx(client: ActualClient): Promise<Ctx> {
   client.ensureConnected();
   const [accounts, notes, payees] = await Promise.all([
-    client.api.getAccounts() as Promise<any[]>,
+    readTypedAccounts(client),
     readAllNotes(client),
     client.api.getPayees() as Promise<any[]>,
   ]);
   return {
-    accounts: accounts.map((a) => ({ id: a.id, name: a.name, type: a.type ?? null, closed: !!a.closed })),
+    accounts,
     noteById: new Map(notes.map((n) => [n.id, n.note])),
+    notDebt: nonDebtAccountIdsFrom(notes),
     payees: new Map((payees ?? []).map((p: any) => [p.id, { name: p.name ?? '', transferAcct: p.transfer_acct ?? null }])),
   };
 }
@@ -103,9 +106,10 @@ async function readCtx(client: ActualClient): Promise<Ctx> {
 function filingAccountFor(ctx: Ctx, accountId: string): FilingAccount | null {
   const account = ctx.accounts.find((a) => a.id === accountId);
   if (!account) return null;
-  const isCard = accountTypeKey(account) === 'credit';
-  const isLoan = accountTypeKey(account) === 'mortgage';
   const tag = parseDebtNote(ctx.noteById.get(accountNoteId(accountId)) ?? null);
+  const kind = accountKindWithTag(account, tag?.kind, ctx.notDebt);
+  const isCard = kind === 'credit';
+  const isLoan = kind === 'mortgage';
   return { id: account.id, name: account.name, isCard, isLoan, isDebt: isCard || isLoan || !!tag, currency: tag?.currency ?? null };
 }
 

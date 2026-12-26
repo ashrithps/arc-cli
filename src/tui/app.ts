@@ -128,9 +128,12 @@ const IC = {
   chevron: '›',
 };
 
-function accountIcon(name: string, type?: string): string {
+/** A card, as Debts says it: its debt tag, then its type, then its name. */
+const isCardAccount = (id: string) => state.accountKinds.get(id) === 'credit';
+
+function accountIcon(name: string, isCard: boolean): string {
   const n = name.toLowerCase();
-  if (type === 'credit' || n.includes('credit')) return IC.card;
+  if (isCard) return IC.card;
   if (n.includes('crypto') || n.includes('usdt') || n.includes('usdc') || n.includes('ether') || n.includes('digital asset')) return IC.crypto;
   if (n.includes('cash')) return IC.cash;
   if (n.includes('loan') || n.includes('advance')) return IC.loan;
@@ -149,6 +152,7 @@ interface AppState {
   budgetFiles: any[];
   accounts: any[];
   accountBalances: Record<string, number>;
+  accountKinds: Map<string, string>;
   transactions: any[];
   categories: any[];
   payeeMap: Record<string, string>;
@@ -168,6 +172,7 @@ const state: AppState = {
   budgetFiles: [],
   accounts: [],
   accountBalances: {},
+  accountKinds: new Map(),
   transactions: [],
   categories: [],
   payeeMap: {},
@@ -264,8 +269,8 @@ function updateSidebar() {
   const mkGroup = (filter: (a: any) => boolean) =>
     state.accounts.map((a: any, i: number) => ({ ...a, _idx: i })).filter(filter)
       .sort((a: any, b: any) => {
-        const ac = (a.type === 'credit' || a.name.toLowerCase().includes('credit')) ? 0 : 1;
-        const bc = (b.type === 'credit' || b.name.toLowerCase().includes('credit')) ? 0 : 1;
+        const ac = isCardAccount(a.id) ? 0 : 1;
+        const bc = isCardAccount(b.id) ? 0 : 1;
         return ac !== bc ? ac - bc : a.name.localeCompare(b.name);
       });
 
@@ -288,8 +293,8 @@ function updateSidebar() {
 
     for (const a of accts) {
       const bal = state.accountBalances[a.id] || 0;
-      const isCard = a.type === 'credit' || a.name.toLowerCase().includes('credit');
-      const icon = accountIcon(a.name, a.type);
+      const isCard = isCardAccount(a.id);
+      const icon = accountIcon(a.name, isCard);
       const nameW = 18;
       const name = a.name.slice(0, nameW).padEnd(nameW);
       items.push(`  ${icon} ${name} ${fmtBal(bal, isCard)}`);
@@ -411,7 +416,7 @@ function updateMainPanel() {
 
 function renderTransactions() {
   const account = state.accounts[state.selectedAccount];
-  const icon = account ? accountIcon(account.name, account.type) : '';
+  const icon = account ? accountIcon(account.name, isCardAccount(account.id)) : '';
   txnList.setLabel(` ${icon} ${account?.name || '...'} `);
 
   if (state.loadingTxns) {
@@ -723,6 +728,16 @@ async function connect() {
   }
 }
 
+async function loadAccountKinds() {
+  const { readAccountKinds } = await import('../operations/account-kinds.js');
+  try {
+    return await readAccountKinds(client);
+  } catch {
+    // Only icons and order hang on it.
+    return new Map<string, string>();
+  }
+}
+
 async function refreshConnectedState() {
   try {
     await client.init();
@@ -737,6 +752,7 @@ async function refreshConnectedState() {
   screen.render();
 
   state.accounts = await client.api.getAccounts();
+  state.accountKinds = await loadAccountKinds();
   state.categories = await client.api.getCategoryGroups();
   buildCategoryMap();
 
@@ -900,6 +916,7 @@ screen.key(['r'], async () => {
   try {
     await client.sync();
     state.accounts = await client.api.getAccounts();
+    state.accountKinds = await loadAccountKinds();
     // Recompute balances
     for (const a of state.accounts) {
       try {

@@ -1,4 +1,5 @@
 import { createPublicKey, verify as verifySignature, type KeyObject } from 'node:crypto';
+import { withoutUserInfo } from './private-json.js';
 
 const REACTOR_SUFFIX = '.reactor.arc.moi';
 // ArcReactor creates managed Actual services with the `ab-` service prefix in
@@ -33,14 +34,14 @@ export function assertArcHost(apiUrl: string, source: string): void {
     parsed = new URL(apiUrl);
   } catch {
     throw new Error(
-      `Invalid ${source}: "${apiUrl}" is not a valid URL. ` +
+      `Invalid ${source}: not a valid URL. ` +
       'Arc only connects to verified arc-managed servers.'
     );
   }
 
   if (parsed.protocol !== 'https:') {
     throw new Error(
-      `Invalid ${source}: "${apiUrl}" must use https. ` +
+      `Invalid ${source}: "${withoutUserInfo(apiUrl)}" must use https. ` +
       'Arc only connects to verified arc-managed servers.'
     );
   }
@@ -183,7 +184,7 @@ export function assertAllowedHost(apiUrl: string, source: string, license?: stri
   try {
     parsed = new URL(apiUrl);
   } catch {
-    throw new Error(`Invalid ${source}: "${apiUrl}" is not a valid URL.`);
+    throw new Error(`Invalid ${source}: not a valid URL.`);
   }
 
   if (isArcManagedHost(parsed.hostname)) {
@@ -192,11 +193,11 @@ export function assertAllowedHost(apiUrl: string, source: string, license?: stri
   }
 
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    throw new Error(`Invalid ${source}: "${apiUrl}" must use https.`);
+    throw new Error(`Invalid ${source}: "${withoutUserInfo(apiUrl)}" must use https.`);
   }
   if (parsed.protocol === 'http:' && !isPrivateHost(parsed.hostname)) {
     throw new Error(
-      `Invalid ${source}: "${apiUrl}" must use https. ` +
+      `Invalid ${source}: "${withoutUserInfo(apiUrl)}" must use https. ` +
       'Plain http is only allowed for a server on this machine or your private network.'
     );
   }

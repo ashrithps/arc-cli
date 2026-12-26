@@ -29,9 +29,9 @@ function readJsonFile(filePath: string): unknown | null {
   if (!raw.trim()) return null;
   try {
     return JSON.parse(raw);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    throw invalidConfigError(filePath, `could not parse JSON (${message})`);
+  } catch {
+    // Node's own message quotes the file, and the file holds passwords.
+    throw invalidConfigError(filePath, 'could not parse JSON');
   }
 }
 
@@ -175,7 +175,7 @@ function resolveRuntimeConfig(
     // Nothing is sent to displayUrl; it only has to be a URL. Managed installs
     // keep their old, stricter check.
     if (isArcManagedUrl(apiUrl)) assertArcHost(displayUrl, source);
-    else if (!URL.canParse(displayUrl)) throw new Error(`Invalid ${source}: "${displayUrl}" is not a valid URL.`);
+    else if (!URL.canParse(displayUrl)) throw new Error(`Invalid ${source}: not a valid URL.`);
   }
 
   const customHeaders = env.ACTUAL_CUSTOM_HEADERS

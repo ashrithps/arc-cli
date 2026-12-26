@@ -176,8 +176,8 @@ export const OPERATION_HANDLERS: Record<string, McpOperationHandler> = {
   },
   arc_accounts_create: async ({ client, writer }, { name, type, offbudget, balance }) => {
     const initial = balance != null ? amountToCents(balance) : undefined;
-    const id = await accountOps.createAccount(client, writer, name, type, offbudget, initial);
-    return { id };
+    // { id }, and a warning when the account is there without its type.
+    return accountOps.createAccount(client, writer, name, type, offbudget, initial);
   },
   arc_accounts_update: async ({ client, writer }, { id, name, type, offbudget }) => {
     const accountId = await accountOps.resolveAccountId(client, id);
@@ -1360,6 +1360,8 @@ export interface HttpMcpServerOptions {
    * read and write the budget.
    */
   token?: string;
+  /** Leave the token out of the startup lines: it came from the environment. */
+  hideToken?: boolean;
   /** Optional fixed mount path. Default "/mcp". */
   path?: string;
   /** Agent Controls client key for every call (`--agent`). Default "remote". */
@@ -1397,6 +1399,7 @@ export async function startHttpMcpServer(opts: HttpMcpServerOptions = {}): Promi
   const host = opts.host ?? '127.0.0.1';
   const path = opts.path ?? '/mcp';
   const token = opts.token ?? randomUUID();
+  const shownToken = opts.hideToken ? '<the token in ARC_MCP_HTTP_TOKEN>' : token;
   const tokenBytes = Buffer.from(token, 'utf8');
 
   const requireAuth = token.length > 0;
@@ -1491,11 +1494,13 @@ export async function startHttpMcpServer(opts: HttpMcpServerOptions = {}): Promi
   console.error(`  arc mcp ready (Streamable HTTP)`);
   console.error(`    URL:   ${url}`);
   if (requireAuth) {
-    console.error(`    Token: ${token}`);
+    // Shown because arc may just have made it, or the shell did, in
+    // `--token $(openssl rand -hex 32)`. One from the environment is not.
+    console.error(`    Token: ${shownToken}`);
     console.error('');
     console.error('  Add to Claude.ai → Settings → Connectors → Custom MCP Server:');
     console.error(`    URL:                  <tunnel-url>${path}`);
-    console.error(`    Authorization header: Bearer ${token}`);
+    console.error(`    Authorization header: Bearer ${shownToken}`);
   } else {
     console.error('  Auth: disabled (loopback only).');
   }
