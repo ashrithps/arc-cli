@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import type { ActualClient } from './client.js';
 import { getArcBackupsDir, getArcHome } from './runtime-paths.js';
+import { closeOldBackups, giveToFolderOwner, makePrivateDir } from './utils/private-files.js';
 
 // Every line here goes to stderr. Backups run before the first write of a
 // session, which over `arc mcp` (stdio) is in the middle of a JSON-RPC
@@ -11,7 +12,7 @@ import { getArcBackupsDir, getArcHome } from './runtime-paths.js';
 
 /** Makes the backups folder, readable by this user only. */
 function ensureBackupsDir(dir: string): void {
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  makePrivateDir(dir);
   // A link points at a folder the person chose; its permissions are theirs.
   if (!fs.lstatSync(dir).isSymbolicLink()) fs.chmodSync(dir, 0o700);
 }
@@ -30,6 +31,8 @@ const sameFile = (a: string, b: string) =>
 
 /** Moves one file into the backups folder without ever overwriting. False if it was already there. */
 function moveBackup(from: string, to: string): boolean {
+  // Closed before it moves: a link or a copy keeps the permissions it had.
+  try { if (process.getuid?.() !== 0) fs.chmodSync(from, 0o600); } catch { /* not this user's file: it moves as it is */ }
   for (let target = to; ; target = freeName(to)) {
     if (fs.existsSync(target)) {
       if (sameFile(from, target)) {
@@ -79,7 +82,7 @@ export function moveOldBackups(env: NodeJS.ProcessEnv = process.env): number {
       if (entry.isDirectory()) walk(file, path.join(dest, entry.name));
       else if (entry.isFile() && entry.name !== '.DS_Store') {
         ensureBackupsDir(to);
-        fs.mkdirSync(dest, { recursive: true });
+        makePrivateDir(dest);
         try {
           if (moveBackup(file, path.join(dest, entry.name))) moved++;
         } catch (error: any) {
@@ -119,6 +122,7 @@ export class BackupManager {
     if (this.sessionBackupPath) return this.sessionBackupPath;
 
     ensureBackupsDir(this.backupDir);
+    closeOldBackups(this.backupDir);
 
     const budgetDir = client.getBudgetDataDir();
 
@@ -137,7 +141,7 @@ export class BackupManager {
 
     try {
       execSync(
-        `cd "${budgetDir}" && zip -r "${path.resolve(backupFile)}" . -x "*.DS_Store"`,
+        `umask 077 && cd "${budgetDir}" && zip -r "${path.resolve(backupFile)}" . -x "*.DS_Store"`,
         { stdio: 'pipe', timeout: 30000 }
       );
     } catch (err) {
@@ -145,9 +149,10 @@ export class BackupManager {
       try {
         const tarFile = backupFile.replace(/\.zip$/, '.tar.gz');
         execSync(
-          `tar -czf "${path.resolve(tarFile)}" -C "${budgetDir}" .`,
+          `umask 077 && tar -czf "${path.resolve(tarFile)}" -C "${budgetDir}" .`,
           { stdio: 'pipe', timeout: 30000 }
         );
+        giveToFolderOwner(tarFile);
         this.sessionBackupPath = tarFile;
         client.markBackedUp();
         const stat = fs.statSync(tarFile);
@@ -164,6 +169,7 @@ export class BackupManager {
       throw new Error('Backup file is empty — budget data may be missing.');
     }
 
+    giveToFolderOwner(backupFile);
     this.sessionBackupPath = backupFile;
     client.markBackedUp();
     console.error(`[Backup] Created: ${backupFile} (${(stat.size / 1024).toFixed(1)} KB)`);

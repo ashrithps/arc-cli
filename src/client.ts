@@ -15,6 +15,7 @@ import {
   saveBudgetPassword,
 } from './credential-store.js';
 import type { ActualConfig, BudgetContext, BudgetFile, SessionState, SwitchBudgetOptions } from './types.js';
+import { closeSessionsDir, makePrivateDir } from './utils/private-files.js';
 
 /**
  * `@actual-app/api`'s published typings declare `getTransactions(accountId,
@@ -172,7 +173,7 @@ export class ActualClient {
   }
 
   private ensureBaseDataDir(): void {
-    fs.mkdirSync(this.getBaseDataDir(), { recursive: true });
+    makePrivateDir(this.getBaseDataDir());
   }
 
   private ensureSessionDataDir(): string {
@@ -180,11 +181,12 @@ export class ActualClient {
 
     this.ensureBaseDataDir();
     const sessionsDir = path.join(this.getBaseDataDir(), 'sessions');
-    fs.mkdirSync(sessionsDir, { recursive: true });
+    makePrivateDir(sessionsDir);
+    closeSessionsDir(sessionsDir);
 
     const sessionId = `${Date.now()}-${process.pid}-${Math.random().toString(16).slice(2, 8)}`;
     this.sessionDataDir = path.join(sessionsDir, sessionId);
-    fs.mkdirSync(this.sessionDataDir, { recursive: true });
+    makePrivateDir(this.sessionDataDir);
     return this.sessionDataDir;
   }
 

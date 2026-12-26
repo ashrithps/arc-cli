@@ -20,6 +20,7 @@ import path from 'node:path';
 import { getArcConfigPath, getArcHome } from '../runtime-paths.js';
 import { getKeychain, KeychainLockedError, readSecret } from './keychain.js';
 import { parsePrivateJson } from '../utils/private-json.js';
+import { makePrivateDir, writePrivateFile } from '../utils/private-files.js';
 
 export const SECRET_KEYS = {
   apiKey: 'api_key',
@@ -44,12 +45,7 @@ function readRaw(env: NodeJS.ProcessEnv): RawConfig | null {
 }
 
 function writeRaw(config: RawConfig, env: NodeJS.ProcessEnv): void {
-  const file = getArcConfigPath(env);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  // Write-then-rename so a crash never leaves a half-written config.
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(config, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
-  fs.renameSync(tmp, file);
+  writePrivateFile(getArcConfigPath(env), `${JSON.stringify(config, null, 2)}\n`);
 }
 
 export function secretsInKeychain(config: { secretsIn?: unknown } | null | undefined): boolean {
@@ -156,7 +152,7 @@ function warnUnavailable(env: NodeJS.ProcessEnv, reason: string): MigrationResul
       `arc: could not move your Actual password into the keychain (${reason}); it stays in ${getArcConfigPath(env)}.\n`
     );
     try {
-      fs.mkdirSync(path.dirname(marker), { recursive: true });
+      makePrivateDir(path.dirname(marker));
       fs.writeFileSync(marker, new Date().toISOString());
     } catch { /* best effort */ }
   }

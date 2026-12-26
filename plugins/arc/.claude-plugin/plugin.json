@@ -1,7 +1,7 @@
 {
   "name": "arc",
   "displayName": "arc",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Your arc budget in Claude Code: the arc skill, 13 dashboard recipes and arc's MCP server. Needs the arc CLI (see the repo's Install).",
   "author": {
     "name": "arc",

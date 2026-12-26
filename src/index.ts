@@ -7,6 +7,7 @@ import * as fs from 'fs';
 import { pathToFileURL } from 'url';
 import { ActualClient } from './client.js';
 import { BackupManager, moveOldBackupsAtStart } from './backup.js';
+import { keepArcFilesPrivateAtStart } from './utils/private-files.js';
 import { SafeWriter } from './safe-writer.js';
 import { getBudgetPassword, getInstalledConfig, persistBudgetCatalog, saveBootstrapPayload } from './credential-store.js';
 import * as accounts from './operations/accounts.js';
@@ -1961,6 +1962,7 @@ export async function main(
 ) {
   const { command, subcommand, flags, positional } = parseArgs(argv);
 
+  keepArcFilesPrivateAtStart();
   moveOldBackupsAtStart();
 
   if (command === 'help' || flags.help === 'true') { printHelp(); return; }

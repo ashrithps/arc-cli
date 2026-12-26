@@ -11,6 +11,7 @@ import path from 'node:path';
 import { getArcHome } from '../runtime-paths.js';
 import { getFileKeychain, getKeychain, probeSecret, type Keychain } from './keychain.js';
 import { SECRET_KEYS } from './credentials.js';
+import { writePrivateFile } from '../utils/private-files.js';
 
 /** Default arcreactor site (budgetarc `EXPO_PUBLIC_ARCREACTOR_API_URL`) + the agents prefix. */
 export const DEFAULT_AGENTS_URL = 'https://scrupulous-rabbit-413.convex.site/v1beta/agents';
@@ -76,10 +77,7 @@ export function agentSecretStore(env: NodeJS.ProcessEnv = process.env): Keychain
 }
 
 export function writePrivateJson(file: string, value: unknown): void {
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
-  fs.renameSync(tmp, file);
+  writePrivateFile(file, `${JSON.stringify(value, null, 2)}\n`);
 }
 
 export function readJsonFile<T>(file: string): T | null {

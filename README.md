@@ -205,6 +205,7 @@ above; running it again is always safe.
 - Payload install commands (`--payload`) embed credentials. Only run them on trusted machines.
 - Custom reverse-proxy headers are treated like passwords, and are only ever sent to the configured Actual server's origin.
 - On a paired machine the Actual password and per-budget encryption passwords live in the macOS Keychain or the Linux Secret Service, not in `config.json`; pairing moves them there. Unpaired installs keep them where they always were, so updating changes nothing until you pair. With no Secret Service (a headless Linux server), they stay in `config.json` and arc says so once.
+- arc's folder (`~/.arc-cli`), its settings file and its backups can be read by you only. An arc before 1.2.1 left them readable for other accounts on the same computer; updating, or running any `arc` command, puts that right.
 - Agent Controls stops agents from doing what you did not allow through arc's CLI, MCP and TUI. It does not stop a hostile program running as you from reading the Keychain directly.
 
 ## Commands

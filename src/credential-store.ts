@@ -1,5 +1,4 @@
 import fs from 'fs';
-import path from 'path';
 import { getArcConfigPath } from './runtime-paths.js';
 import type { BudgetFile, InstallPayload, RuntimeBudgetProfile, RuntimeConfig } from './types.js';
 import {
@@ -9,6 +8,7 @@ import {
   SECRET_KEYS,
   secretsInKeychain,
 } from './agent-controls/credentials.js';
+import { writePrivateFile } from './utils/private-files.js';
 import { parsePrivateJson } from './utils/private-json.js';
 
 type StoredRuntimeConfig = Partial<RuntimeConfig>;
@@ -32,8 +32,7 @@ function writeStoredConfig(config: StoredRuntimeConfig, env: NodeJS.ProcessEnv =
   // Once a config is keychain-backed, no write path may put a secret back on disk.
   if (secretsInKeychain(config)) config = moveSecretsToKeychain(config, env) as StoredRuntimeConfig;
   const filePath = getArcConfigPath(env);
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, `${JSON.stringify(config, null, 2)}\n`, 'utf8');
+  writePrivateFile(filePath, `${JSON.stringify(config, null, 2)}\n`);
 }
 
 function updateStoredConfig(

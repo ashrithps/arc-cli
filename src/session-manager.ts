@@ -4,6 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 import { spawn } from 'child_process';
+import { makePrivateDir, writePrivateFile } from './utils/private-files.js';
 
 export interface SessionStatus {
   pid: number;
@@ -23,9 +24,18 @@ export interface DaemonResponse {
 }
 
 function getRuntimeDir(): string {
-  const dir = path.join(os.tmpdir(), 'arc-daemon');
-  fs.mkdirSync(dir, { recursive: true });
-  return dir;
+  // On Linux the temp folder is everyone's: the log and the socket are for this
+  // user only, and a folder of someone else's is never used.
+  const uid = process.getuid?.();
+  for (const name of ['arc-daemon', `arc-daemon-${uid}`]) {
+    const dir = path.join(os.tmpdir(), name);
+    makePrivateDir(dir);
+    const stat = fs.lstatSync(dir);
+    if (!stat.isDirectory() || (uid !== undefined && stat.uid !== uid)) continue;
+    if (uid !== undefined && stat.mode & 0o077) fs.chmodSync(dir, 0o700);
+    return dir;
+  }
+  throw new Error(`${path.join(os.tmpdir(), 'arc-daemon')} belongs to someone else.`);
 }
 
 export function getSocketPath(): string {
@@ -49,7 +59,7 @@ export function readStatus(): SessionStatus | null {
 }
 
 export function writeStatus(status: SessionStatus): void {
-  fs.writeFileSync(getStatusPath(), JSON.stringify(status, null, 2));
+  writePrivateFile(getStatusPath(), JSON.stringify(status, null, 2));
 }
 
 export function clearStatus(): void {
@@ -86,7 +96,7 @@ export async function waitForDaemon(timeoutMs: number = 10000): Promise<boolean>
 
 export function startDaemonProcess(cwd: string, budgetRef?: string): void {
   clearStatus();
-  const logFd = fs.openSync(getLogPath(), 'a');
+  const logFd = fs.openSync(getLogPath(), 'a', 0o600);
   const daemonEntry = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'session-daemon.ts');
   const child = spawn(
     process.execPath,

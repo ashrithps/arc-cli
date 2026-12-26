@@ -69,6 +69,7 @@ import {
 import { generateKeyPair, openJson, type P256KeyPair } from './seal.js';
 import type { PublicOperation } from '../public-surface/registry-types.js';
 import type { AuditHeadWire, AuditRowWire } from './wire.js';
+import { makePrivateDir, writePrivateFile } from '../utils/private-files.js';
 
 export const EXIT_PENDING = 75;
 export const EXIT_DENIED = 77;
@@ -102,7 +103,7 @@ export function maybeUnpairedBanner(env: NodeJS.ProcessEnv = process.env, now = 
     'arc: tip — the arc app can approve agent changes on your phone (Settings → AI agents → Connect a machine). Hide this: ARC_NO_PAIR_BANNER=1\n'
   ));
   try {
-    fs.mkdirSync(agentPaths(env).home, { recursive: true });
+    makePrivateDir(agentPaths(env).home);
     fs.writeFileSync(stamp, today);
   } catch { /* best effort */ }
 }
@@ -836,8 +837,7 @@ async function syncAudit(rt: GateRuntime): Promise<AuditCache> {
     }
   }
   try {
-    fs.mkdirSync(agentPaths(rt.env).home, { recursive: true });
-    fs.writeFileSync(file, JSON.stringify(cache), { mode: 0o600 });
+    writePrivateFile(file, JSON.stringify(cache));
   } catch { /* the cache only saves bandwidth */ }
   return cache;
 }

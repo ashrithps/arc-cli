@@ -11,13 +11,14 @@ import { agentPaths } from './connection.js';
 import { toBase64Url } from './canonical.js';
 import type { AgentApi } from './api.js';
 import type { OfflineEvent } from './wire.js';
+import { makePrivateDir } from '../utils/private-files.js';
 
 const MAX_SPOOLED = 1000;
 
 export function spoolEvent(event: OfflineEvent, env: NodeJS.ProcessEnv = process.env): void {
   const file = agentPaths(env).spool;
   try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
+    makePrivateDir(path.dirname(file));
     fs.appendFileSync(file, `${JSON.stringify(event)}\n`, { mode: 0o600 });
   } catch { /* best effort: the local journal still has it */ }
 }

@@ -38,7 +38,7 @@ function pushLog(line: string) {
   logBuffer.push(line);
   if (debugEnabled) {
     try {
-      if (!debugStream) debugStream = fs.createWriteStream('/tmp/arc-tui.log', { flags: 'a' });
+      if (!debugStream) debugStream = fs.createWriteStream('/tmp/arc-tui.log', { flags: 'a', mode: 0o600 });
       debugStream.write(`[${new Date().toISOString()}] ${line}\n`);
     } catch { /* best effort */ }
   }
@@ -60,7 +60,7 @@ console.warn = (...a: any[]) => pushLog('[WARN] ' + a.join(' '));
 // Catch crashes and write to file before exit
 process.on('uncaughtException', (err) => {
   try {
-    fs.writeFileSync('/tmp/arc-crash.log', `${err.stack}\n\nLog buffer:\n${logBuffer.join('\n')}`);
+    fs.writeFileSync('/tmp/arc-crash.log', `${err.stack}\n\nLog buffer:\n${logBuffer.join('\n')}`, { mode: 0o600 });
   } catch {}
   // Don't exit — blessed can recover from most errors
 });

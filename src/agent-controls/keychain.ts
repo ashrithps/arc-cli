@@ -31,6 +31,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync as nodeSpawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { getArcHome } from '../runtime-paths.js';
+import { writePrivateFile } from '../utils/private-files.js';
 
 /** The store is there but could not be read: locked, no bus, or no permission. Never "not there". */
 export class KeychainLockedError extends Error {
@@ -183,9 +184,7 @@ function createFileKeychain(env: NodeJS.ProcessEnv): Keychain {
       fs.rmSync(file, { force: true });
       return;
     }
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, JSON.stringify(secrets, null, 2), { mode: 0o600 });
-    fs.chmodSync(file, 0o600);
+    writePrivateFile(file, JSON.stringify(secrets, null, 2));
   };
   return {
     name: 'file',

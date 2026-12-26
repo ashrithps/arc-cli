@@ -18,6 +18,7 @@ import {
   verifyCliLicenseSignature,
 } from '../utils/arc-host.js';
 import type { AgentApi } from './api.js';
+import { makePrivateDir } from '../utils/private-files.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const LICENSE_RENEW_WINDOW_MS = 7 * DAY_MS;
@@ -89,7 +90,7 @@ function recentlyAttempted(env: NodeJS.ProcessEnv, now: number): boolean {
 
 function recordAttempt(env: NodeJS.ProcessEnv, now: number): void {
   try {
-    fs.mkdirSync(path.dirname(attemptMarker(env)), { recursive: true });
+    makePrivateDir(path.dirname(attemptMarker(env)));
     fs.writeFileSync(attemptMarker(env), String(now));
   } catch { /* best effort */ }
 }

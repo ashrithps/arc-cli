@@ -1,7 +1,7 @@
 import fs from 'fs';
-import path from 'path';
 import { getArcConfigPath } from './runtime-paths.js';
 import type { RuntimeConfig } from './types.js';
+import { writePrivateFile } from './utils/private-files.js';
 import { assertAllowedHost, assertArcHost, isArcManagedUrl } from './utils/arc-host.js';
 import { readServerHeaders } from './net/server-headers.js';
 import {
@@ -116,8 +116,7 @@ function validateRuntimeConfig(value: unknown, filePath: string): Partial<Runtim
 }
 
 function writeJsonFile(filePath: string, config: RuntimeConfig): void {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, `${JSON.stringify(config, null, 2)}\n`, 'utf8');
+  writePrivateFile(filePath, `${JSON.stringify(config, null, 2)}\n`);
 }
 
 function resolveRuntimeConfig(

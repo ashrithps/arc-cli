@@ -248,6 +248,36 @@ move_file() {
   rm -f "$1"
 }
 
+# owner_of PATH — the number of the account it belongs to (macOS and Linux).
+owner_of() {
+  stat -c %u "$1" 2>/dev/null || stat -f %u "$1" 2>/dev/null
+}
+
+# keep_private — closes to other accounts on this computer what an earlier arc
+# left open: its settings hold the budget's password where there is no keychain.
+# arc does the same at the start of every command (src/utils/private-files.ts).
+# A folder that is a link was chosen by the person: its permissions stay.
+keep_private() {
+  local file owner
+  if [[ "$(id -u)" -eq 0 && ! -L "${ARC_HOME}" ]]; then
+    owner="$(owner_of "${HOME}")" || owner=0
+    if [[ "${owner}" -ne 0 ]]; then
+      # sudo in someone's home: the folder is theirs and closed. What root made
+      # in it earlier stays readable for them, and nobody else gets to it.
+      [[ "$(owner_of "${ARC_HOME}")" -ne 0 ]] || chown -h "${owner}" "${ARC_HOME}" || return 0
+      chmod go-rwx "${ARC_HOME}" || true
+      return 0
+    fi
+    # An arc root installs for everyone: no settings in it, and others run it.
+    [[ -e "${ARC_HOME}/config.json" ]] || return 0
+  fi
+  [[ -L "${ARC_HOME}" ]] || chmod go-rwx "${ARC_HOME}" 2>/dev/null || true
+  for file in config.json secrets.json agent.json agent-policy.json agent-audit.json agent-spool.jsonl activity.jsonl app/.env; do
+    [[ ! -f "${ARC_HOME}/${file}" ]] || chmod go-rwx "${ARC_HOME}/${file}" 2>/dev/null \
+      || warn "other accounts on this computer may be able to read ${ARC_HOME}/${file}"
+  done
+}
+
 # rescue_backups APP — moves APP/backups into ${BACKUPS_DIR}.
 rescue_backups() {
   local from="$1/backups" list="${WORK_DIR}/backups.list" file dest moved=0
@@ -262,13 +292,15 @@ rescue_backups() {
   [[ -d "${from}" ]] || return 0
   find "${from}" ! -type d ! -name .DS_Store -print0 > "${list}" || return 1
   [[ -s "${list}" ]] || return 0
-  mkdir -p "${BACKUPS_DIR}" || return 1
+  (umask 077 && mkdir -p "${BACKUPS_DIR}") || return 1
   [[ -L "${BACKUPS_DIR}" ]] || chmod 700 "${BACKUPS_DIR}" || return 1
   while IFS= read -r -d '' file; do
     dest="${BACKUPS_DIR}/${file#"${from}/"}"
     # The same backup, already there.
     if [[ -f "${dest}" && ! -L "${file}" ]] && cmp -s "${file}" "${dest}"; then continue; fi
     dest="$(free_name "${dest}")"
+    # As root it stays readable for the person whose folder it goes to.
+    [[ -L "${file}" || "$(id -u)" -eq 0 ]] || chmod go-rwx "${file}" 2>/dev/null || true
     move_file "${file}" "${dest}" || return 1
     moved=$((moved + 1))
   done < "${list}"
@@ -1140,6 +1172,7 @@ fi
 
 section "Installing runtime"
 mkdir -p "${ARC_HOME}" "${BIN_DIR}"
+keep_private
 rescue_backups "${APP_DIR}" \
   || stop_before_removing "Could not move your backups from ${APP_DIR}/backups to ${BACKUPS_DIR}."
 if ! keep_personal_files "${APP_DIR}"; then
@@ -1261,11 +1294,12 @@ fi
 
 if [[ -n "${PAYLOAD}" ]]; then
   section "Bootstrapping budget"
-  if "${BIN_DIR}/arc" auth bootstrap --payload "${PAYLOAD}" >/tmp/arc-bootstrap.log 2>&1; then
+  BOOTSTRAP_LOG="${WORK_DIR}/bootstrap.log"
+  if "${BIN_DIR}/arc" auth bootstrap --payload "${PAYLOAD}" >"${BOOTSTRAP_LOG}" 2>&1; then
     ok "budget linked and credentials saved"
   else
-    fail "auth bootstrap failed — see /tmp/arc-bootstrap.log"
-    cat /tmp/arc-bootstrap.log >&2 || true
+    fail "auth bootstrap failed — output below:"
+    cat "${BOOTSTRAP_LOG}" >&2 || true
     exit 1
   fi
 fi

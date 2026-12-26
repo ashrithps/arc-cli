@@ -11,6 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { agentPaths } from './connection.js';
 import type { ActivityJournal } from './interpret.js';
 import type { AuditRowWire, Risk, Surface } from './wire.js';
+import { makePrivateDir } from '../utils/private-files.js';
 
 export const JOURNAL_MAX_LINES = 5000;
 
@@ -47,7 +48,7 @@ export function appendJournal(
   const full: JournalEntry = { id: entry.id ?? randomUUID(), at: entry.at ?? Date.now(), ...entry } as JournalEntry;
   const file = agentPaths(env).journal;
   try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
+    makePrivateDir(path.dirname(file));
     fs.appendFileSync(file, `${JSON.stringify(full)}\n`, { mode: 0o600 });
     trim(file);
   } catch { /* the journal must never break the command it records */ }
